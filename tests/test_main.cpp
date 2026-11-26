@@ -1,0 +1,398 @@
+/**
+ * Tests for the parts that are easy to get subtly wrong: the fill rule, perspective correct
+ * interpolation, clipping and the mesh build. Run with `make test`.
+ */
+
+#include "../src/rasterizer/simd/triangle_shaded_avx2.hpp"
+#include "../src/render/mesh.hpp"
+#include "../src/render/renderer.hpp"
+#include "../src/render/shading.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <string>
+#include <vector>
+
+using dwrast::simd::pixel_rect_t;
+using dwrast::simd::raster_triangle_t;
+
+static int g_checks = 0;
+static int g_failures = 0;
+
+#define CHECK(cond, ...)                                                      \
+    do {                                                                      \
+        ++g_checks;                                                           \
+        if (!(cond)) {                                                        \
+            ++g_failures;                                                     \
+            printf("  FAIL %s:%d: %s\n        ", __FILE__, __LINE__, #cond);  \
+            printf(__VA_ARGS__);                                              \
+            printf("\n");                                                     \
+        }                                                                     \
+    } while (0)
+
+struct buffers_t {
+    dwrast::FB2 *fb;
+    dwrast::DB *db;
+
+    buffers_t(const uint32_t w, const uint32_t h) : fb(dwrast::create_FB2(w, h)), db(dwrast::create_DB(w, h)) {}
+    ~buffers_t() {
+        dwrast::destroy_FB2(fb);
+        dwrast::destroy_DB(db);
+    }
+
+    void clear() {
+        dwrast::clear_buf_FB2(fb, 0);
+        dwrast::clear_DB(db, INFINITY);
+    }
+
+    pixel_rect_t rect() const {
+        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->heigth) - 1};
+    }
+};
+
+/**
+ * @brief fills one flat triangle at depth 0 into freshly cleared buffers
+ */
+static void fill_flat(buffers_t &buf, const float *x, const float *y) {
+    raster_triangle_t<0> tri{};
+    for (int k = 0; k < 3; ++k) {
+        tri.x[k] = x[k];
+        tri.y[k] = y[k];
+        tri.z[k] = 0.0f;
+        tri.inv_w[k] = 1.0f;
+    }
+
+    const float area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    pixel_rect_t bounds;
+    if (area == 0.0f || !dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds)) return;
+
+    const flat_shader_t shader{_mm256_set1_epi32(-1)};
+    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, area, bounds, shader);
+}
+
+/**
+ * @brief rasterizes a jittered grid of triangles that covers more than the whole framebuffer,
+ *        one triangle at a time, and checks that every pixel got hit by exactly one triangle
+ * @param snap rounds every vertex to a multiple of snap pixels (0 = no rounding), with 0.5 lots of
+ *        vertexes and edges go exactly through pixel centers, which is where the top left rule matters
+ */
+static void test_watertight_grid(const char *name, const float snap, const uint32_t seed) {
+    constexpr uint32_t W = 61;
+    constexpr uint32_t H = 47;
+    constexpr int CELLS = 9;
+    constexpr float CELL = 9.0f;
+
+    buffers_t buf(W, H);
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> jitter(-0.45f * CELL, 0.45f * CELL);
+    std::bernoulli_distribution coin(0.5);
+
+    // grid points from -CELL to past the far edge, the border ones stay put so the grid covers everything
+    float gx[CELLS + 1][CELLS + 1];
+    float gy[CELLS + 1][CELLS + 1];
+    for (int j = 0; j <= CELLS; ++j) {
+        for (int i = 0; i <= CELLS; ++i) {
+            const bool border = i == 0 || j == 0 || i == CELLS || j == CELLS;
+            float x = -CELL + i * (W + 2 * CELL) / CELLS + (border ? 0.0f : jitter(rng));
+            float y = -CELL + j * (H + 2 * CELL) / CELLS + (border ? 0.0f : jitter(rng));
+            if (snap > 0.0f) {
+                x = std::round(x / snap) * snap;
+                y = std::round(y / snap) * snap;
+            }
+            gx[j][i] = x;
+            gy[j][i] = y;
+        }
+    }
+
+    std::vector<int> hits(W * H, 0);
+    int triangles = 0;
+
+    const auto add = [&](const int ja, const int ia, const int jb, const int ib, const int jc, const int ic) {
+        float x[3] = {gx[ja][ia], gx[jb][ib], gx[jc][ic]};
+        float y[3] = {gy[ja][ia], gy[jb][ib], gy[jc][ic]};
+        // both windings have to work
+        if (coin(rng)) {
+            std::swap(x[1], x[2]);
+            std::swap(y[1], y[2]);
+        }
+
+        buf.clear();
+        fill_flat(buf, x, y);
+        for (uint32_t p = 0; p < W * H; ++p) hits[p] += buf.fb->buffer[p] != 0;
+        ++triangles;
+    };
+
+    for (int j = 0; j < CELLS; ++j) {
+        for (int i = 0; i < CELLS; ++i) {
+            // split every cell along a random diagonal
+            if (coin(rng)) {
+                add(j, i, j, i + 1, j + 1, i + 1);
+                add(j, i, j + 1, i + 1, j + 1, i);
+            } else {
+                add(j, i, j, i + 1, j + 1, i);
+                add(j, i + 1, j + 1, i + 1, j + 1, i);
+            }
+        }
+    }
+
+    int holes = 0;
+    int doubles = 0;
+    for (const int h : hits) {
+        holes += h == 0;
+        doubles += h > 1;
+    }
+
+    CHECK(holes == 0 && doubles == 0, "%s: %d triangles, %d pixels never drawn, %d drawn more than once", name, triangles, holes, doubles);
+}
+
+/**
+ * @brief many thin triangles around one vertex that sits exactly on a pixel center
+ */
+static void test_watertight_fan() {
+    constexpr uint32_t W = 40;
+    constexpr uint32_t H = 40;
+    constexpr int SLICES = 37;
+
+    buffers_t buf(W, H);
+    std::vector<int> hits(W * H, 0);
+    const float cx = 20.5f;
+    const float cy = 19.5f;
+
+    for (int s = 0; s < SLICES; ++s) {
+        const float a0 = 6.28318530718f * s / SLICES;
+        const float a1 = 6.28318530718f * (s + 1) / SLICES;
+        const float x[3] = {cx, cx + 100.0f * std::cos(a0), cx + 100.0f * std::cos(a1)};
+        const float y[3] = {cy, cy + 100.0f * std::sin(a0), cy + 100.0f * std::sin(a1)};
+
+        buf.clear();
+        fill_flat(buf, x, y);
+        for (uint32_t p = 0; p < W * H; ++p) hits[p] += buf.fb->buffer[p] != 0;
+    }
+
+    int bad = 0;
+    for (const int h : hits) bad += h != 1;
+    CHECK(bad == 0, "fan: %d pixels not hit exactly once, center pixel hit %d times", bad, hits[19 * W + 20]);
+}
+
+/**
+ * @brief hands the first varying through as raw float bits, so the test can read back the exact value
+ */
+struct passthrough_shader_t {
+    __m256i shade(const __m256 *var) const { return _mm256_castps_si256(var[0]); }
+};
+
+/**
+ * @brief a triangle with a different w at every corner, the varying has to follow the perspective
+ */
+static void test_perspective_interpolation() {
+    constexpr uint32_t W = 64;
+    constexpr uint32_t H = 64;
+    buffers_t buf(W, H);
+    buf.clear();
+
+    const float x[3] = {2.0f, 60.0f, 5.0f};
+    const float y[3] = {3.0f, 10.0f, 61.0f};
+    const float w[3] = {1.0f, 4.0f, 9.0f};
+    const float v[3] = {10.0f, -20.0f, 70.0f};
+
+    raster_triangle_t<1> tri{};
+    for (int k = 0; k < 3; ++k) {
+        tri.x[k] = x[k];
+        tri.y[k] = y[k];
+        tri.z[k] = 0.5f;
+        tri.inv_w[k] = 1.0f / w[k];
+        tri.var[k][0] = v[k];
+    }
+
+    const float area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    pixel_rect_t bounds;
+    dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
+    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, area, bounds, passthrough_shader_t{});
+
+    int checked = 0;
+    double worst = 0.0;
+    for (uint32_t py = 0; py < H; ++py) {
+        for (uint32_t px = 0; px < W; ++px) {
+            if (buf.db->buffer[py * W + px] == INFINITY) continue;
+
+            // reference in double: screen space barycentrics, then weighted by 1 / w
+            const double sx = px + 0.5;
+            const double sy = py + 0.5;
+            const double d = (double(x[1]) - x[0]) * (double(y[2]) - y[0]) - (double(y[1]) - y[0]) * (double(x[2]) - x[0]);
+            const double b1 = ((sx - x[0]) * (double(y[2]) - y[0]) - (sy - y[0]) * (double(x[2]) - x[0])) / d;
+            const double b2 = ((double(x[1]) - x[0]) * (sy - y[0]) - (double(y[1]) - y[0]) * (sx - x[0])) / d;
+            const double b0 = 1.0 - b1 - b2;
+            const double expected = (b0 * v[0] / w[0] + b1 * v[1] / w[1] + b2 * v[2] / w[2]) / (b0 / w[0] + b1 / w[1] + b2 / w[2]);
+
+            float got;
+            std::memcpy(&got, &buf.fb->buffer[py * W + px], sizeof(got));
+            worst = std::max(worst, std::fabs(got - expected));
+            ++checked;
+        }
+    }
+
+    CHECK(checked > 1000, "perspective: only %d pixels were drawn", checked);
+    CHECK(worst < 1e-3, "perspective: worst error %g over %d pixels", worst, checked);
+}
+
+static bool load_obj_text(const char *text, obj_model *model) {
+    FILE *file = fmemopen(const_cast<char *>(text), std::strlen(text), "r");
+    const bool ok = obj_parse_file(file, model);
+    fclose(file);
+    return ok;
+}
+
+static vec3f_t sub3(const vec3f_t a, const vec3f_t b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+/**
+ * @return how many triangles are wound against their vertex normals
+ */
+static int count_misoriented(const mesh_t &mesh) {
+    int bad = 0;
+    for (size_t t = 0; t < mesh.triangle_count(); ++t) {
+        const uint32_t *i = &mesh.indexes[t * 3];
+        const vec3f_t n = vec3f_cross(sub3(mesh.positions[i[1]], mesh.positions[i[0]]), sub3(mesh.positions[i[2]], mesh.positions[i[0]]));
+        const vec3f_t s = {
+            mesh.normals[i[0]].x + mesh.normals[i[1]].x + mesh.normals[i[2]].x,
+            mesh.normals[i[0]].y + mesh.normals[i[1]].y + mesh.normals[i[2]].y,
+            mesh.normals[i[0]].z + mesh.normals[i[1]].z + mesh.normals[i[2]].z,
+        };
+        bad += vec3f_dot(n, s) <= 0.0f;
+    }
+    return bad;
+}
+
+static void test_mesh_cube() {
+    // no normals and mixed winding: faces 1, 3 and 5 are wound the other way round
+    const char *cube =
+        "v -1 -1 -1\nv -1 -1 1\nv -1 1 -1\nv -1 1 1\nv 1 -1 -1\nv 1 -1 1\nv 1 1 -1\nv 1 1 1\n"
+        "f 1 2 4 3\nf 5 6 8 7\nf 1 5 6 2\nf 3 7 8 4\nf 1 3 7 5\nf 2 4 8 6\n";
+
+    obj_model model{};
+    CHECK(load_obj_text(cube, &model), "cube: parse failed");
+
+    mesh_t mesh;
+    CHECK(mesh_build(&model, 1.0471976f, &mesh), "cube: build failed");
+    obj_free(&model);
+
+    CHECK(mesh.triangle_count() == 12, "cube: %zu triangles", mesh.triangle_count());
+    // 90 deg edges are sharper than the crease angle, every corner of every face needs its own normal
+    CHECK(mesh.vertex_count() == 24, "cube: %zu render vertexes, expected 24", mesh.vertex_count());
+    CHECK(count_misoriented(mesh) == 0, "cube: %d triangles wound against their normals", count_misoriented(mesh));
+    CHECK(mesh.uniform_color, "cube: should have one color");
+
+    // flat cube faces: every vertex normal equals its face normal and points away from the center
+    int outward = 0;
+    for (size_t v = 0; v < mesh.vertex_count(); ++v) outward += vec3f_dot(mesh.normals[v], mesh.positions[v]) > 0.0f;
+    CHECK(outward == 24 || outward == 0, "cube: normals of a closed mesh should all point out or all in, %d of 24 point out", outward);
+}
+
+static void test_mesh_smooth_sphere() {
+    // uv sphere with 24 x 12 segments and no normals, neighbouring faces are within the crease angle
+    std::string text;
+    constexpr int SEG = 24;
+    constexpr int RINGS = 12;
+    char line[128];
+    for (int r = 1; r < RINGS; ++r) {
+        for (int s = 0; s < SEG; ++s) {
+            const float theta = 3.14159265f * r / RINGS;
+            const float phi = 6.28318531f * s / SEG;
+            snprintf(line, sizeof(line), "v %f %f %f\n", std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
+            text += line;
+        }
+    }
+    text += "v 0 1 0\nv 0 -1 0\n";
+    const int top = (RINGS - 1) * SEG + 1;
+    const int bottom = top + 1;
+    for (int s = 0; s < SEG; ++s) {
+        const int s1 = (s + 1) % SEG;
+        snprintf(line, sizeof(line), "f %d %d %d\n", top, 1 + s1, 1 + s);
+        text += line;
+        for (int r = 0; r + 1 < RINGS - 1; ++r) {
+            snprintf(line, sizeof(line), "f %d %d %d %d\n", 1 + r * SEG + s, 1 + r * SEG + s1, 1 + (r + 1) * SEG + s1, 1 + (r + 1) * SEG + s);
+            text += line;
+        }
+        snprintf(line, sizeof(line), "f %d %d %d\n", bottom, 1 + (RINGS - 2) * SEG + s, 1 + (RINGS - 2) * SEG + s1);
+        text += line;
+    }
+
+    obj_model model{};
+    CHECK(load_obj_text(text.c_str(), &model), "sphere: parse failed");
+    mesh_t mesh;
+    CHECK(mesh_build(&model, 1.0471976f, &mesh), "sphere: build failed");
+    const size_t positions = model.vertex_count;
+    obj_free(&model);
+
+    CHECK(mesh.vertex_count() == positions, "sphere: %zu render vertexes for %zu positions, smooth vertexes should be shared", mesh.vertex_count(), positions);
+    CHECK(count_misoriented(mesh) == 0, "sphere: %d triangles wound against their normals", count_misoriented(mesh));
+
+    float worst = 0.0f;
+    for (size_t v = 0; v < mesh.vertex_count(); ++v) {
+        // on a unit sphere the smooth normal is close to the position
+        worst = std::max(worst, 1.0f - vec3f_dot(mesh.normals[v], mesh.positions[v]));
+    }
+    CHECK(worst < 0.02f, "sphere: a smooth normal is off by 1 - cos = %f", worst);
+}
+
+/**
+ * @brief a huge floor that reaches behind the camera, it has to be clipped at the near plane and the guard band
+ */
+static void test_clipping_floor() {
+    constexpr uint32_t W = 320;
+    constexpr uint32_t H = 200;
+    buffers_t buf(W, H);
+    buf.clear();
+
+    mesh_t floor;
+    floor.positions = {{-1000.0f, -1.0f, -1000.0f}, {1000.0f, -1.0f, -1000.0f}, {1000.0f, -1.0f, 1000.0f}, {-1000.0f, -1.0f, 1000.0f}};
+    floor.normals = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+    floor.colors = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+    floor.indexes = {0, 2, 1, 0, 3, 2};
+    floor.face_normals = {{0, 1, 0}, {0, 1, 0}};
+    floor.face_colors = {{1, 1, 1}, {1, 1, 1}};
+
+    camera_t camera;
+    camera.distance = 0.0f;
+    camera.yaw = 0.3f;
+    camera.pitch = 0.3f; // looking down, the horizon is above the middle of the screen
+
+    const mat4f_t model = mat4f_identity();
+    render_settings_t settings;
+    render_scratch_t scratch;
+    render_mesh(buf.fb, buf.db, &floor, &model, &camera, &settings, &scratch);
+
+    // horizon: tan(pitch) / tan(fov / 2) above the center
+    const float horizon_y = (1.0f - std::tan(0.3f) / std::tan(camera.fov_y * 0.5f)) * H * 0.5f;
+    int sky_drawn = 0;
+    int floor_missing = 0;
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const bool drawn = buf.fb->buffer[y * W + x] != 0;
+            if (y + 3 < horizon_y) sky_drawn += drawn;
+            if (y > horizon_y + 3) floor_missing += !drawn;
+        }
+    }
+
+    CHECK(sky_drawn == 0, "clipping: %d pixels drawn above the horizon (y %.1f)", sky_drawn, horizon_y);
+    CHECK(floor_missing == 0, "clipping: %d floor pixels missing below the horizon (y %.1f)", floor_missing, horizon_y);
+}
+
+int main() {
+    printf("dwrast tests\n");
+
+    test_watertight_grid("grid random", 0.0f, 1);
+    test_watertight_grid("grid random", 0.0f, 2);
+    test_watertight_grid("grid half pixel snapped", 0.5f, 3);
+    test_watertight_grid("grid half pixel snapped", 0.5f, 4);
+    test_watertight_grid("grid whole pixel snapped", 1.0f, 5);
+    test_watertight_grid("grid 1/16 pixel snapped", 1.0f / 16.0f, 6);
+    test_watertight_fan();
+    test_perspective_interpolation();
+    test_mesh_cube();
+    test_mesh_smooth_sphere();
+    test_clipping_floor();
+
+    printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

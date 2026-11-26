@@ -1,7 +1,7 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <array>
 #include "rasterizer/dwrast_rasterizer.hpp"
 #include "gtkui/ui.hpp"
 #include "application.hpp"
@@ -11,189 +11,191 @@
 #define DWRAST_VERSION "dev"
 #endif
 
-using namespace dwrast;
+namespace {
 
-constexpr const char* valid_flags[16] = {
-    "-gtk" , "-ppm", "-width", "-height", "-w", "-h", "-obj", "-depth", "-z", "-bench"
-};
+constexpr unsigned long MAX_FRAMEBUFFER_SIDE = 16384;
 
-#define GTK_FLAG valid_flags[0]
-#define PPM_FLAG valid_flags[1]
-#define WIDTH_FLAG valid_flags[2]
-#define HEIGHT_FLAG valid_flags[3]
-#define SMALL_HEIGHT_FLAG valid_flags[5]
-#define SMALL_WIDTH_FLAG valid_flags[4]
-#define OBJ_FILE_FLAG valid_flags[6]
-#define DEPTH_BUFFER_FLAG valid_flags[7]
-#define SMALL_DEPTH_BUFFER_FLAG valid_flags[8]
-#define BENCH_FLAG valid_flags[9]
-
-int main(int argc, char** argv) {
-    log_header(DWRAST_VERSION);
-    application_t state{};
-    size_t frame_buffer_size_dyn;
-
-    {
-        if (argc < 2) { goto SKIP_FLAGS; }
-
-        state.argc_ = argc;
-        state.argv_ = argv;
-        log_debug("set state.argc_ = %d and state.argv_", argc);
-
-        char *argv_str = nullptr;
-        for (uint8_t i = 0; i < argc; ++i) {
-            argv_str = argv[i];
-
-            if (strncmp(argv_str, GTK_FLAG, 16) == 0) state.use_gtk_ = true;
-
-            if (strncmp(argv_str, PPM_FLAG, 16) == 0) {
-                if (i + 1 >= argc) {
-                    log_error(ANSI_BOLD "-ppm" ANSI_RESET " needs a file name");
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-
-                state.write_ppm = true;
-                if (snprintf(state.ppm_file_name, sizeof(state.ppm_file_name), "%s", argv[i + 1]) >= static_cast<int>(sizeof(state.ppm_file_name))) {
-                    log_error("ppm file name is longer than " ANSI_BOLD "%zu" ANSI_RESET " chars", sizeof(state.ppm_file_name) - 1);
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-                i++;
-            }
-
-            if (strncmp(argv_str, WIDTH_FLAG, 16) == 0 || strncmp(argv_str, SMALL_WIDTH_FLAG, 16) == 0) {
-                if (i + 1 >= argc) {
-                    log_error(ANSI_BOLD "-width / -w" ANSI_RESET " needs a value");
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-
-                char *endptr = nullptr;
-                state.width = strtoull(argv[i + 1], &endptr, 10);
-                i++;
-            }
-
-            if (strncmp(argv_str, HEIGHT_FLAG, 16) == 0 || strncmp(argv_str, SMALL_HEIGHT_FLAG, 16) == 0) {
-                if (i + 1 >= argc) {
-                    log_error(ANSI_BOLD "-height / -h" ANSI_RESET " needs a value");
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-
-                char *endptr = nullptr;
-                state.heigth = strtoull(argv[i + 1], &endptr, 10);
-                i++;
-            }
-
-            if (strncmp(argv_str, OBJ_FILE_FLAG, 16) == 0) {
-                if (i + 1 >= argc) {
-                    log_error(ANSI_BOLD "-obj" ANSI_RESET " needs a file path");
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-
-                state.obj_file_path = argv[i + 1];
-                i++;
-            }
-
-            if (strncmp(argv_str, DEPTH_BUFFER_FLAG, 16) == 0 || strncmp(argv_str, SMALL_DEPTH_BUFFER_FLAG, 16) == 0) {
-                state.use_depth_buffer = true;
-            }
-
-            if (strncmp(argv_str, BENCH_FLAG, 16) == 0) {
-                char *endptr = nullptr;
-                const unsigned long frames = (i + 1 < argc) ? strtoul(argv[i + 1], &endptr, 10) : 0;
-
-                if (i + 1 >= argc || endptr == argv[i + 1] || *endptr != '\0' || frames == 0 || frames > 1000000) {
-                    log_error(ANSI_BOLD "-bench" ANSI_RESET " needs a frame count between " ANSI_BOLD "1" ANSI_RESET " and " ANSI_BOLD "1000000" ANSI_RESET);
-                    state.exit_code = -1;
-                    goto EXIT;
-                }
-
-                state.bench_frames = static_cast<uint32_t>(frames);
-                i++;
-            }
-        }
-       
-    } 
-
-SKIP_FLAGS:
-    state.frame_buffer_ = dwrast::create_FB2(state.width, state.heigth);
-    frame_buffer_size_dyn = state.width * state.heigth;
-
-    dwrast::clear_buf_FB2(state.frame_buffer_, BLACK);
-    log_info("framebuffer   " ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY "   %zu px · %.1f MiB" ANSI_RESET,
-             state.width, state.heigth, frame_buffer_size_dyn, frame_buffer_size_dyn * sizeof(uint32_t) / (1024.0 * 1024.0));
-
-    if (state.use_depth_buffer) {
-        state.depth_buffer = dwrast::create_DB(state.width, state.heigth);
-        log_info("depth buffer  " ANSI_BOLD ANSI_GREEN "on" ANSI_RESET ANSI_GRAY "   %.1f MiB" ANSI_RESET,
-                 frame_buffer_size_dyn * sizeof(float) / (1024.0 * 1024.0));
-    }
-
-    // must happen before gtk starts, gtk sets the locale and strtof would break on "1.5" with e.g. de_DE
-    if (state.obj_file_path) {
-        if (!obj_load(state.obj_file_path, &state.model)) {
-            obj_free(&state.model);
-            state.exit_code = -1;
-            goto EXIT;
-        }
-
-        state.has_model = true;
-        state.triangle_count = count_model_triangles(&state.model);
-        state.model_matrix = fit_model_matrix(&state.model);
-        state.camera.distance = fit_camera_distance(&state.camera, static_cast<float>(state.width) / static_cast<float>(state.heigth));
-        log_info("model         " ANSI_BOLD "%s" ANSI_RESET, state.obj_file_path);
-        log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " vertexes · " ANSI_RESET
-                 ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " faces · " ANSI_RESET
-                 ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles" ANSI_RESET,
-                 state.model.vertex_count, state.model.face_count, state.triangle_count);
-
-        if (!state.use_depth_buffer) {
-            log_warn("no depth buffer " ANSI_GRAY "(-depth / -z)" ANSI_RESET ", faces are drawn in file order and will overlap wrong");
-        }
-    }
-
-    if (state.bench_frames) run_benchmark(&state);
-
-    if (state.use_gtk_) {
-        log_gtk("opening window " ANSI_GRAY "(close it or press ctrl+c to quit)" ANSI_RESET);
-
-        state.gtk_app_ = gtk_application_new("com.example.cpurasterizer", G_APPLICATION_DEFAULT_FLAGS);
-        log_debug("created gtk application");
-
-        g_signal_connect(state.gtk_app_, "activate", G_CALLBACK(activate), &state);
-        (void)g_application_run(G_APPLICATION(state.gtk_app_), 0, NULL);
-        log_debug("gtk application finished");
-        print_realtime_stats(&state);
-
-        g_object_unref(state.gtk_app_);
-        log_debug("unrefed state.gtk_app_");
-        
-    } else {
-        // rasterisation in no gtk mode
-        rasterize_frame(&state);
-    }
-
-    if (state.write_ppm) {
-        const bool ok = dwrast::write_ppm_FB2(state.frame_buffer_, state.ppm_file_name);
-        if (ok) log_ok("wrote ppm " ANSI_BOLD "%s" ANSI_RESET, state.ppm_file_name);
-        else log_error("could not write ppm " ANSI_BOLD "%s" ANSI_RESET, state.ppm_file_name);
-    }
-
-    EXIT:
-        free_state(&state);
-        log_exit("exited with code " ANSI_RESET ANSI_BOLD "%s%d" ANSI_RESET, state.exit_code == 0 ? ANSI_GREEN : ANSI_RED, state.exit_code);
-        return state.exit_code;
+void print_usage() {
+    printf(
+        "usage: dwrast_rasterizer [options]\n"
+        "\n"
+        "  -obj <path>        render a wavefront .obj model instead of the demo triangles\n"
+        "  -gtk               open the interactive window\n"
+        "  -ppm <path>        write the rendered frame as a binary ppm image\n"
+        "  -w, -width <px>    framebuffer width (default %d)\n"
+        "  -h, -height <px>   framebuffer height (default %d)\n"
+        "  -shade <mode>      flat, smooth or normals (default smooth)\n"
+        "  -cull              skip triangles that face away, faster but only right for closed models\n"
+        "  -bench <frames>    render frames during one camera turn and print frame times\n"
+        "  -z, -depth         depth buffer for the demo triangles (always on for models)\n"
+        "  -help              show this\n"
+        "\n"
+        "window controls:\n"
+        "  left drag  orbit                 right drag  pan\n"
+        "  scroll     zoom                  space       start / stop spinning\n"
+        "  1 2 3      flat / smooth / normals          m   next shading mode\n"
+        "  c          back face culling                r   reset camera\n"
+        "  q, esc     quit\n"
+        "\n",
+        WIDTH, HEIGTH);
 }
 
 /**
- * rm -rf build
- * 
- * cmake -S . -B build -G Ninja
- * 
- * cmake --build build
- * cmake --build build --verbose
- * 
+ * @brief whole string has to be a number in [min, max]
  */
+bool parse_uint(const char *text, const unsigned long min, const unsigned long max, unsigned long *out) {
+    // strtoul happily accepts "-1" and wraps it around
+    if (!text || *text < '0' || *text > '9') return false;
+
+    char *end = nullptr;
+    errno = 0;
+    const unsigned long value = strtoul(text, &end, 10);
+    if (errno != 0 || *end != '\0' || value < min || value > max) return false;
+
+    *out = value;
+    return true;
+}
+
+/**
+ * @return false on bad input, the reason was already printed
+ */
+bool parse_args(const int argc, char **argv, application_t *state, bool *show_help) {
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        const char *value = i + 1 < argc ? argv[i + 1] : nullptr;
+
+        const auto is = [arg](const char *a, const char *b = nullptr) {
+            return strcmp(arg, a) == 0 || (b && strcmp(arg, b) == 0);
+        };
+
+        const auto need_value = [&](const char *what) {
+            if (value) return true;
+            log_error(ANSI_BOLD "%s" ANSI_RESET " needs %s", arg, what);
+            return false;
+        };
+
+        if (is("-help", "--help")) {
+            *show_help = true;
+        } else if (is("-gtk")) {
+            state->use_gtk_ = true;
+        } else if (is("-z", "-depth")) {
+            state->use_depth_buffer = true;
+        } else if (is("-cull")) {
+            state->settings.cull_backfaces = true;
+        } else if (is("-obj")) {
+            if (!need_value("a file path")) return false;
+            state->obj_file_path = value;
+            ++i;
+        } else if (is("-ppm")) {
+            if (!need_value("a file name")) return false;
+            if (snprintf(state->ppm_file_name, sizeof(state->ppm_file_name), "%s", value) >= static_cast<int>(sizeof(state->ppm_file_name))) {
+                log_error("ppm file name is longer than " ANSI_BOLD "%zu" ANSI_RESET " chars", sizeof(state->ppm_file_name) - 1);
+                return false;
+            }
+            state->write_ppm = true;
+            ++i;
+        } else if (is("-w", "-width") || is("-h", "-height")) {
+            unsigned long size = 0;
+            if (!need_value("a size in pixels")) return false;
+            if (!parse_uint(value, 1, MAX_FRAMEBUFFER_SIDE, &size)) {
+                log_error(ANSI_BOLD "%s" ANSI_RESET " needs a size between " ANSI_BOLD "1" ANSI_RESET " and " ANSI_BOLD "%lu" ANSI_RESET ", got " ANSI_BOLD "%s" ANSI_RESET,
+                          arg, MAX_FRAMEBUFFER_SIDE, value);
+                return false;
+            }
+            if (arg[1] == 'w') state->width = size;
+            else state->heigth = size;
+            ++i;
+        } else if (is("-shade")) {
+            if (!need_value("flat, smooth or normals")) return false;
+            if (!shade_mode_parse(value, &state->settings.shade)) {
+                log_error("unknown shading mode " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (flat, smooth or normals)" ANSI_RESET, value);
+                return false;
+            }
+            ++i;
+        } else if (is("-bench")) {
+            unsigned long frames = 0;
+            if (!need_value("a frame count")) return false;
+            if (!parse_uint(value, 1, 1000000, &frames)) {
+                log_error(ANSI_BOLD "-bench" ANSI_RESET " needs a frame count between " ANSI_BOLD "1" ANSI_RESET " and " ANSI_BOLD "1000000" ANSI_RESET);
+                return false;
+            }
+            state->bench_frames = static_cast<uint32_t>(frames);
+            ++i;
+        } else {
+            log_error("unknown option " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (see -help)" ANSI_RESET, arg);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+int run(application_t *state, const int argc, char **argv) {
+    bool show_help = false;
+    if (!parse_args(argc, argv, state, &show_help)) return -1;
+
+    if (show_help) {
+        print_usage();
+        return 0;
+    }
+
+    // must happen before gtk starts, see load_model()
+    if (state->obj_file_path && !load_model(state)) return -1;
+
+    const size_t pixels = static_cast<size_t>(state->width) * state->heigth;
+    state->frame_buffer_ = dwrast::create_FB2(state->width, state->heigth);
+    dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
+    log_info("framebuffer   " ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY "   %zu px · %.1f MiB" ANSI_RESET,
+             state->width, state->heigth, pixels, pixels * sizeof(uint32_t) / (1024.0 * 1024.0));
+
+    if (state->has_model || state->use_depth_buffer) {
+        state->depth_buffer = dwrast::create_DB(state->width, state->heigth);
+        log_info("depth buffer  " ANSI_BOLD ANSI_GREEN "on" ANSI_RESET ANSI_GRAY "   %.1f MiB" ANSI_RESET,
+                 pixels * sizeof(float) / (1024.0 * 1024.0));
+    }
+
+    if (state->has_model) {
+        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s",
+                 shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off");
+    }
+
+    if (state->bench_frames) run_benchmark(state);
+
+    if (state->use_gtk_) {
+        log_gtk("opening window " ANSI_GRAY "(close it or press q / ctrl+c to quit, -help lists the controls)" ANSI_RESET);
+
+        state->gtk_app_ = gtk_application_new("com.example.cpurasterizer", G_APPLICATION_DEFAULT_FLAGS);
+        g_signal_connect(state->gtk_app_, "activate", G_CALLBACK(activate), state);
+        (void)g_application_run(G_APPLICATION(state->gtk_app_), 0, NULL);
+        print_realtime_stats(state);
+
+        g_object_unref(state->gtk_app_);
+        state->gtk_app_ = nullptr;
+    } else {
+        rasterize_frame(state);
+    }
+
+    if (state->write_ppm) {
+        if (!dwrast::write_ppm_FB2(state->frame_buffer_, state->ppm_file_name)) {
+            log_error("could not write ppm " ANSI_BOLD "%s" ANSI_RESET, state->ppm_file_name);
+            return -1;
+        }
+        log_ok("wrote ppm " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (%u × %u)" ANSI_RESET,
+               state->ppm_file_name, state->frame_buffer_->width, state->frame_buffer_->heigth);
+    }
+
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    log_header(DWRAST_VERSION);
+
+    application_t state{};
+    state.exit_code = static_cast<int8_t>(run(&state, argc, argv));
+
+    free_state(&state);
+    log_exit("exited with code " ANSI_RESET ANSI_BOLD "%s%d" ANSI_RESET, state.exit_code == 0 ? ANSI_GREEN : ANSI_RED, state.exit_code);
+    return state.exit_code;
+}

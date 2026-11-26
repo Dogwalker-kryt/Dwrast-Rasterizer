@@ -5,15 +5,13 @@
 #include <gtk/gtk.h>
 #include <cairo.h>
 
-
-void draw(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data);
-
-// void activate_test(GtkApplication* app, gpointer);
-inline void draw_triangle(dwrast::FB2 *fb, const triangle_t *triangle, const color_t fill_color, const color_t outline_color);
-
-void activate(GtkApplication *app, gpointer);
+/**
+ * @brief builds the window, gets connected to the "activate" signal of the GtkApplication
+ * @param data application_t
+ */
+void activate(GtkApplication *app, gpointer data);
 
 /**
- * @brief prints fps / raster time of the real time gtk session, does nothing if no frame was rendered
+ * @brief prints frame count and raster time of the window session, does nothing if no frame was rendered
  */
 void print_realtime_stats(const application_t *state);

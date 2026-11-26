@@ -3,37 +3,44 @@
 #include <locale.h>
 #include <glib-unix.h>
 #include <signal.h>
+#include <cmath>
+
+namespace {
+
+constexpr float SPIN_SPEED = 0.8f;        // rad/s
+constexpr float ORBIT_SPEED = 0.008f;     // rad per dragged pixel
+constexpr float ZOOM_PER_SCROLL = 0.1f;   // distance changes by e^0.1 per wheel notch
+constexpr int64_t TITLE_INTERVAL_US = 500000;
+
+application_t *app_state(gpointer data) {
+    return static_cast<application_t *>(data);
+}
 
 /**
  * @brief ctrl+c / SIGTERM in the terminal closes the app normally so state gets freed and stats get printed
  */
-static gboolean quit_on_signal(gpointer data) {
+gboolean quit_on_signal(gpointer data) {
     g_application_quit(G_APPLICATION(data));
     return G_SOURCE_REMOVE;
 }
 
-void print_realtime_stats(const application_t *state) {
-    if (state->realtime_frames == 0) return;
-
-    const double seconds = static_cast<double>(state->last_frame_time_us - state->realtime_start_us) / 1.0e6;
-    const double avg_raster_ms = state->realtime_raster_ms / state->realtime_frames;
-
-    log_gtk(ANSI_BOLD "%lu" ANSI_RESET " frames in " ANSI_BOLD "%.1f s" ANSI_RESET ANSI_GRAY "  →  " ANSI_RESET
-            ANSI_BOLD ANSI_GREEN "%.1f fps" ANSI_RESET ANSI_GRAY " shown" ANSI_RESET,
-            state->realtime_frames, seconds, seconds > 0.0 ? (state->realtime_frames - 1) / seconds : 0.0);
-    log_gtk("avg raster " ANSI_BOLD "%.3f ms" ANSI_RESET ANSI_GRAY " (%.0f fps max) · " ANSI_RESET
-            ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles" ANSI_RESET,
-            avg_raster_ms, 1000.0 / avg_raster_ms, state->triangle_count);
+void set_title(application_t *state, const char *status) {
+    char title[256];
+    if (state->has_model) {
+        snprintf(title, sizeof(title), "DwRast  ·  %s  ·  culling %s  ·  %s  ·  %zu tris",
+                 shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
+                 status, state->mesh.triangle_count());
+    } else {
+        snprintf(title, sizeof(title), "DwRast  ·  demo  ·  %s", status);
+    }
+    gtk_window_set_title(GTK_WINDOW(state->window_), title);
 }
 
-void draw(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer data) {
-    (void)area;
-    (void)width;
-    (void)height;
-    application_t *state = static_cast<application_t*>(data);
+void draw(GtkDrawingArea *, cairo_t *cr, int, int, gpointer data) {
+    application_t *state = app_state(data);
 
-    cairo_surface_t* surface = cairo_image_surface_create_for_data(
-        reinterpret_cast<unsigned char*>(state->frame_buffer_->buffer),
+    cairo_surface_t *surface = cairo_image_surface_create_for_data(
+        reinterpret_cast<unsigned char *>(state->frame_buffer_->buffer),
         CAIRO_FORMAT_ARGB32,
         static_cast<int>(state->frame_buffer_->width),
         static_cast<int>(state->frame_buffer_->heigth),
@@ -42,79 +49,167 @@ void draw(GtkDrawingArea* area, cairo_t* cr, int width, int height, gpointer dat
 
     cairo_set_source_surface(cr, surface, 0, 0);
     cairo_paint(cr);
-
     cairo_surface_destroy(surface);
 }
 
-// void activate_test(GtkApplication* app, gpointer) {
-//     static cpu_rast::Framebuffer<1000, 500> frame_buffer;
-//     frame_buffer.clear(BLACK);
+/**
+ * @brief the framebuffer always matches the drawing area, so resizing the window renders more or less pixels
+ */
+void on_resize(GtkDrawingArea *area, const int width, const int height, gpointer data) {
+    application_t *state = app_state(data);
+    if (width <= 0 || height <= 0) return;
 
-//     // Test some pixels.
-//     for (int y = 100; y < 300; ++y) {
-//         for (int x = 100; x < 400; ++x) {
-//             frame_buffer.set_pixel(x, y, GREEN);
-//         }
-//     }
+    // the requested size was only the starting size, from now on the window may get smaller than that too
+    gtk_drawing_area_set_content_width(area, 0);
+    gtk_drawing_area_set_content_height(area, 0);
 
-//     GtkWidget* window = gtk_application_window_new(app);
+    if (state->frame_buffer_->width == static_cast<uint32_t>(width) && state->frame_buffer_->heigth == static_cast<uint32_t>(height)) return;
 
-//     gtk_window_set_title(GTK_WINDOW(window), "CPU Rasterizer");
+    dwrast::destroy_FB2(state->frame_buffer_);
+    state->frame_buffer_ = dwrast::create_FB2(static_cast<size_t>(width), static_cast<size_t>(height));
 
-//     GtkWidget* area = gtk_drawing_area_new();
+    if (state->depth_buffer) {
+        dwrast::destroy_DB(state->depth_buffer);
+        state->depth_buffer = dwrast::create_DB(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    }
 
-//     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 1000);
+    state->width = static_cast<uint64_t>(width);
+    state->heigth = static_cast<uint64_t>(height);
 
-//     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 500);
+    // render right away, the area gets drawn before the next tick
+    rasterize_frame(state);
+    state->needs_render = false;
+}
 
-//     gtk_drawing_area_set_draw_func(
-//         GTK_DRAWING_AREA(area),
-//         draw,
-//         &frame_buffer,
-//         nullptr
-//     );
+void on_orbit_begin(GtkGestureDrag *, double, double, gpointer data) {
+    application_t *state = app_state(data);
+    state->drag_start_yaw = state->camera.yaw;
+    state->drag_start_pitch = state->camera.pitch;
+    state->spinning = false;
+}
 
-//     gtk_window_set_child(GTK_WINDOW(window), area);
+void on_orbit_update(GtkGestureDrag *, const double dx, const double dy, gpointer data) {
+    application_t *state = app_state(data);
+    camera_orbit(&state->camera,
+                 state->drag_start_yaw + static_cast<float>(dx) * ORBIT_SPEED,
+                 state->drag_start_pitch + static_cast<float>(dy) * ORBIT_SPEED);
+    state->needs_render = true;
+}
 
-//     gtk_window_present(GTK_WINDOW(window));
-// }
+void on_pan_begin(GtkGestureDrag *, double, double, gpointer data) {
+    application_t *state = app_state(data);
+    state->drag_start_target = state->camera.target;
+}
+
+void on_pan_update(GtkGestureDrag *, const double dx, const double dy, gpointer data) {
+    application_t *state = app_state(data);
+    state->camera.target = state->drag_start_target;
+    camera_pan(&state->camera, static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(state->heigth));
+    state->needs_render = true;
+}
+
+gboolean on_scroll(GtkEventControllerScroll *, double, const double dy, gpointer data) {
+    application_t *state = app_state(data);
+    camera_zoom(&state->camera, std::exp(static_cast<float>(dy) * ZOOM_PER_SCROLL));
+    state->needs_render = true;
+    return TRUE;
+}
+
+void select_shading(application_t *state, const shade_mode_t mode) {
+    state->settings.shade = mode;
+    log_gtk("shading " ANSI_BOLD "%s" ANSI_RESET, shade_mode_name(mode));
+}
+
+gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierType, gpointer data) {
+    application_t *state = app_state(data);
+
+    switch (keyval) {
+        case GDK_KEY_q:
+        case GDK_KEY_Escape:
+            g_application_quit(G_APPLICATION(state->gtk_app_));
+            return TRUE;
+
+        case GDK_KEY_space:
+            state->spinning = !state->spinning;
+            break;
+
+        case GDK_KEY_1:
+        case GDK_KEY_KP_1:
+            select_shading(state, SHADE_FLAT);
+            break;
+
+        case GDK_KEY_2:
+        case GDK_KEY_KP_2:
+            select_shading(state, SHADE_SMOOTH);
+            break;
+
+        case GDK_KEY_3:
+        case GDK_KEY_KP_3:
+            select_shading(state, SHADE_NORMALS);
+            break;
+
+        case GDK_KEY_m:
+            select_shading(state, static_cast<shade_mode_t>((state->settings.shade + 1) % SHADE_MODE_COUNT));
+            break;
+
+        case GDK_KEY_c:
+            state->settings.cull_backfaces = !state->settings.cull_backfaces;
+            log_gtk("back face culling " ANSI_BOLD "%s" ANSI_RESET, state->settings.cull_backfaces ? "on" : "off");
+            break;
+
+        case GDK_KEY_r:
+            state->camera = state->home_camera;
+            break;
+
+        default:
+            return FALSE;
+    }
+
+    state->needs_render = true;
+    return TRUE;
+}
 
 /**
- * @brief runs once per monitor refresh, spins the camera, rasterizes a new frame and shows fps in the title
+ * @brief runs once per monitor refresh, spins the camera, renders when something changed and keeps the title stats fresh
  */
-static gboolean realtime_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
-    application_t *state = static_cast<application_t*>(data);
+gboolean realtime_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
+    application_t *state = app_state(data);
     const int64_t now_us = gdk_frame_clock_get_frame_time(clock);
 
     if (state->last_frame_time_us == 0) {
         state->last_frame_time_us = now_us;
         state->stats_window_start_us = now_us;
-        state->realtime_start_us = now_us;
     }
 
-    constexpr float spin_speed = 0.8f; // rad/s
-    constexpr float two_pi = 6.28318530718f;
     const float dt = static_cast<float>(now_us - state->last_frame_time_us) / 1.0e6f;
-    state->camera.yaw = fmodf(state->camera.yaw + spin_speed * dt, two_pi);
-
-    const double raster_ms = rasterize_frame_timed(state);
-    state->stats_raster_ms += raster_ms;
-    state->stats_frames++;
-    state->realtime_raster_ms += raster_ms;
-    state->realtime_frames++;
     state->last_frame_time_us = now_us;
-    gtk_widget_queue_draw(widget);
+
+    if (state->has_model && state->spinning) {
+        camera_orbit(&state->camera, state->camera.yaw + SPIN_SPEED * dt, state->camera.pitch);
+        state->needs_render = true;
+    }
+
+    if (state->needs_render) {
+        const double raster_ms = rasterize_frame_timed(state);
+        state->needs_render = false;
+        state->stats_raster_ms += raster_ms;
+        state->stats_frames++;
+        state->realtime_raster_ms += raster_ms;
+        state->realtime_frames++;
+        gtk_widget_queue_draw(widget);
+    }
 
     const int64_t window_us = now_us - state->stats_window_start_us;
-    if (window_us >= 500000 && state->stats_frames > 0) {
-        const double fps = state->stats_frames / (static_cast<double>(window_us) / 1.0e6);
-
-        const double avg_raster_ms = state->stats_raster_ms / state->stats_frames;
-
-        char title[192];
-        snprintf(title, sizeof(title), "DwRast Rasterizer  |  %.0f fps  |  raster %.2f ms (%.0f fps max)  |  %zu tris",
-                 fps, avg_raster_ms, 1000.0 / avg_raster_ms, state->triangle_count);
-        gtk_window_set_title(GTK_WINDOW(state->window_), title);
+    if (window_us >= TITLE_INTERVAL_US) {
+        char status[96];
+        if (state->stats_frames > 0) {
+            const double fps = state->stats_frames / (static_cast<double>(window_us) / 1.0e6);
+            const double avg_raster_ms = state->stats_raster_ms / state->stats_frames;
+            snprintf(status, sizeof(status), "%.0f fps  ·  raster %.2f ms", fps, avg_raster_ms);
+        } else {
+            snprintf(status, sizeof(status), "idle");
+        }
+        set_title(state, status);
 
         state->stats_window_start_us = now_us;
         state->stats_frames = 0;
@@ -124,31 +219,60 @@ static gboolean realtime_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer 
     return G_SOURCE_CONTINUE;
 }
 
-void activate(GtkApplication *app, gpointer data) {
-    (void)app;
-    application_t *state = static_cast<application_t*>(data);
+GtkGesture *add_drag(GtkWidget *widget, const guint button, GCallback begin, GCallback update, application_t *state) {
+    GtkGesture *drag = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), button);
+    g_signal_connect(drag, "drag-begin", begin, state);
+    g_signal_connect(drag, "drag-update", update, state);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(drag));
+    return drag;
+}
+
+} // namespace
+
+void print_realtime_stats(const application_t *state) {
+    if (state->realtime_frames == 0) return;
+
+    const double avg_raster_ms = state->realtime_raster_ms / state->realtime_frames;
+    log_gtk(ANSI_BOLD "%lu" ANSI_RESET " frames rendered" ANSI_GRAY " · avg raster " ANSI_RESET ANSI_BOLD "%.3f ms" ANSI_RESET
+            ANSI_GRAY " (%.0f fps max) · " ANSI_RESET ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles" ANSI_RESET,
+            state->realtime_frames, avg_raster_ms, 1000.0 / avg_raster_ms, frame_triangle_count(state));
+}
+
+void activate(GtkApplication *, gpointer data) {
+    application_t *state = app_state(data);
 
     // gtk switched to the system locale, keep numbers as "1.5" instead of "1,5" in the title and logs
     setlocale(LC_NUMERIC, "C");
 
     state->window_ = gtk_application_window_new(state->gtk_app_);
-
-
-    gtk_window_set_title(GTK_WINDOW(state->window_), "DwRast Rasterizer");
+    set_title(state, "starting");
 
     state->area_ = gtk_drawing_area_new();
-    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(state->area_), state->width);
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(state->area_), state->heigth);
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(state->area_), static_cast<int>(state->width));
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(state->area_), static_cast<int>(state->heigth));
+    gtk_widget_set_size_request(state->area_, 64, 64);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->area_), draw, state, nullptr);
+    g_signal_connect(state->area_, "resize", G_CALLBACK(on_resize), state);
 
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(state->area_), draw, state ,nullptr);
+    add_drag(state->area_, GDK_BUTTON_PRIMARY, G_CALLBACK(on_orbit_begin), G_CALLBACK(on_orbit_update), state);
+    add_drag(state->area_, GDK_BUTTON_SECONDARY, G_CALLBACK(on_pan_begin), G_CALLBACK(on_pan_update), state);
+    add_drag(state->area_, GDK_BUTTON_MIDDLE, G_CALLBACK(on_pan_begin), G_CALLBACK(on_pan_update), state);
+
+    GtkEventController *scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(scroll, "scroll", G_CALLBACK(on_scroll), state);
+    gtk_widget_add_controller(state->area_, scroll);
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), state);
+    gtk_widget_add_controller(state->window_, keys);
 
     gtk_window_set_child(GTK_WINDOW(state->window_), state->area_);
     gtk_window_present(GTK_WINDOW(state->window_));
 
-    render_frame_gtk(state);
-
-    // a loaded model spins in real time, the demo triangles are static
-    if (state->has_model) gtk_widget_add_tick_callback(state->area_, realtime_tick, state, nullptr);
+    rasterize_frame(state);
+    state->needs_render = false;
+    gtk_widget_add_tick_callback(state->area_, realtime_tick, state, nullptr);
 
     g_unix_signal_add(SIGINT, quit_on_signal, state->gtk_app_);
     g_unix_signal_add(SIGTERM, quit_on_signal, state->gtk_app_);

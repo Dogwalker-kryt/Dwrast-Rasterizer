@@ -14,11 +14,29 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
 
-add_executable(dwrast_rasterizer
-    src/main.cpp
+# everything except the window, shared by the app and the tests
+set(DWRAST_CORE_SOURCES
     src/rasterizer/vector/vec.c
     src/obj_parser/obj_parser.c
+    src/render/mesh.cpp
+    src/render/renderer.cpp
+)
+
+set(DWRAST_COMPILE_OPTIONS
+    -Wall
+    -Wextra
+    -Wpedantic
+    -O3
+    -march=native
+    -flto
+    -mavx2
+    -mfma
+)
+
+add_executable(dwrast_rasterizer
+    src/main.cpp
     src/gtkui/ui.cpp
+    ${DWRAST_CORE_SOURCES}
 )
 
 target_compile_definitions(dwrast_rasterizer
@@ -31,14 +49,15 @@ target_link_libraries(dwrast_rasterizer
         PkgConfig::GTK4
 )
 
-target_compile_options(dwrast_rasterizer
-    PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -O3
-        -march=native
-        -flto
-        -mavx2
-        -mfma
+target_compile_options(dwrast_rasterizer PRIVATE ${DWRAST_COMPILE_OPTIONS})
+
+enable_testing()
+
+add_executable(dwrast_tests
+    tests/test_main.cpp
+    ${DWRAST_CORE_SOURCES}
 )
+
+target_compile_options(dwrast_tests PRIVATE ${DWRAST_COMPILE_OPTIONS})
+
+add_test(NAME dwrast_tests COMMAND dwrast_tests)

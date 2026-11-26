@@ -42,9 +42,19 @@ def cube(f):
         for y in (-1, 1):
             for z in (-1, 1):
                 f.write(f"  v {x} {y} {z}\r\n")
-    f.write("vn 0 0 1\r\n")
-    for face in [(1, 2, 4, 3), (5, 7, 8, 6), (1, 5, 6, 2), (3, 4, 8, 7), (1, 3, 7, 5), (2, 6, 8, 4)]:
-        f.write("f " + " ".join(f"{k - 9}//-1" for k in face) + "  # quad\r\n")
+    faces = [
+        ((1, 2, 4, 3), (-1, 0, 0)),
+        ((5, 7, 8, 6), (1, 0, 0)),
+        ((1, 5, 6, 2), (0, -1, 0)),
+        ((3, 4, 8, 7), (0, 1, 0)),
+        ((1, 3, 7, 5), (0, 0, -1)),
+        ((2, 6, 8, 4), (0, 0, 1)),
+    ]
+    for _, n in faces:
+        f.write("vn {} {} {}\r\n".format(*n))
+    # negative indexes count back from the end of what was read so far: 8 vertexes, 6 normals
+    for i, (face, _) in enumerate(faces):
+        f.write("f " + " ".join(f"{k - 9}//{i - 6}" for k in face) + "  # quad\r\n")
 
 
 def knot(f, N, M, p=2, q=3, r=0.35):
