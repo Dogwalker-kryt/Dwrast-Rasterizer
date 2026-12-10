@@ -25,6 +25,7 @@ struct mesh_t {
 
     size_t file_normal_corners = 0;     // corners that use a vn from the file
     size_t computed_normal_corners = 0; // corners whose normal got computed from the faces around them
+    size_t reoriented_triangles = 0;    // triangles that got flipped to agree with their neighbours
 
     size_t triangle_count() const { return indexes.size() / 3; }
     size_t vertex_count() const { return positions.size(); }

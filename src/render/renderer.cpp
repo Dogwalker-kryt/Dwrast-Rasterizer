@@ -111,9 +111,17 @@ struct frame_t {
     bool cull_backfaces;
 };
 
+/**
+ * @return x and y in pixels snapped to the subpixel grid, NDC depth, 1 / w
+ */
 __always_inline vec4f_t project_to_screen(const vec4f_t c, const float half_width, const float half_heigth) {
     const float inv_w = 1.0f / c.w;
-    return {(c.x * inv_w + 1.0f) * half_width, (1.0f - c.y * inv_w) * half_heigth, c.z * inv_w, inv_w};
+    return {
+        dwrast::simd::snap_to_subpixel((c.x * inv_w + 1.0f) * half_width),
+        dwrast::simd::snap_to_subpixel((1.0f - c.y * inv_w) * half_heigth),
+        c.z * inv_w,
+        inv_w
+    };
 }
 
 void transform_vertexes(const frame_t &frame, const mat4f_t &mvp, const bool need_normals, render_scratch_t *scratch, const size_t first, const size_t last) {
@@ -250,9 +258,6 @@ __always_inline void set_raster_vertex(raster_triangle_t<N> &tri, const int k, c
     tri.inv_w[k] = screen.w;
 }
 
-__always_inline float signed_area(const vec4f_t a, const vec4f_t b, const vec4f_t c) {
-    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-}
 
 /**
  * @brief decides culling and facing for a screen space triangle, then fills it
@@ -264,11 +269,11 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
                                     const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, VarSource var_source) {
     constexpr int N = Policy::N;
 
-    const float area = signed_area(s0, s1, s2);
-    if (!(std::fabs(area) > 0.0f)) return;
+    const double area = dwrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
+    if (!(std::fabs(area) > 0.0)) return; // degenerate, or nan from a broken vertex
 
     // counter clockwise in NDC is the front, the y flip to screen space makes the front side negative
-    const bool back = area > 0.0f;
+    const bool back = area > 0.0;
     if (back && frame.cull_backfaces) return;
 
     pixel_rect_t bounds;
@@ -286,7 +291,8 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
         for (int k = 0; k < 3; ++k) var_source(k, facing, tri.var[k]);
     }
 
-    dwrast::simd::fill_triangle_shaded(frame.fb, frame.db, tri, area, bounds, policy.shader(frame, triangle, facing));
+    // the exact area is a multiple of 1/256, rounding it to float keeps it away from 0
+    dwrast::simd::fill_triangle_shaded(frame.fb, frame.db, tri, static_cast<float>(area), bounds, policy.shader(frame, triangle, facing));
 }
 
 template <typename Policy>

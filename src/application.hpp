@@ -125,6 +125,10 @@ inline bool load_model(application_t *state) {
              mesh.uniform_color ? "one color" : "vertex colors",
              parse_ms, build_ms);
 
+    if (mesh.reoriented_triangles > 0) {
+        log_info("              " ANSI_GRAY "flipped " ANSI_RESET ANSI_BOLD "%zu" ANSI_RESET
+                 ANSI_GRAY " triangles wound against their neighbours" ANSI_RESET, mesh.reoriented_triangles);
+    }
     if (mesh.triangle_count() == 0) log_warn("the model has no faces, nothing will be drawn");
     return true;
 }

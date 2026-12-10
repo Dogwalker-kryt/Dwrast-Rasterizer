@@ -7,6 +7,7 @@
 #include "../src/render/mesh.hpp"
 #include "../src/render/renderer.hpp"
 #include "../src/render/shading.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -52,23 +53,33 @@ struct buffers_t {
 };
 
 /**
- * @brief fills one flat triangle at depth 0 into freshly cleared buffers
+ * @brief fills one flat triangle at depth 0, pixels it draws get counted in hits and the buffers cleared again
  */
-static void fill_flat(buffers_t &buf, const float *x, const float *y) {
+static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vector<int> &hits) {
     raster_triangle_t<0> tri{};
     for (int k = 0; k < 3; ++k) {
-        tri.x[k] = x[k];
-        tri.y[k] = y[k];
+        tri.x[k] = dwrast::simd::snap_to_subpixel(x[k]);
+        tri.y[k] = dwrast::simd::snap_to_subpixel(y[k]);
         tri.z[k] = 0.0f;
         tri.inv_w[k] = 1.0f;
     }
 
-    const float area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    const double area = dwrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
     pixel_rect_t bounds;
-    if (area == 0.0f || !dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds)) return;
+    if (area == 0.0 || !dwrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
 
     const flat_shader_t shader{_mm256_set1_epi32(-1)};
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, area, bounds, shader);
+    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
+
+    // the fill never writes outside bounds, so only that part has to be counted and cleared
+    for (int32_t py = bounds.min_y; py <= bounds.max_y; ++py) {
+        for (int32_t px = bounds.min_x; px <= bounds.max_x; ++px) {
+            const size_t i = static_cast<size_t>(py) * buf.fb->width + static_cast<size_t>(px);
+            hits[i] += buf.fb->buffer[i] != 0;
+            buf.fb->buffer[i] = 0;
+            buf.db->buffer[i] = INFINITY;
+        }
+    }
 }
 
 /**
@@ -77,15 +88,14 @@ static void fill_flat(buffers_t &buf, const float *x, const float *y) {
  * @param snap rounds every vertex to a multiple of snap pixels (0 = no rounding), with 0.5 lots of
  *        vertexes and edges go exactly through pixel centers, which is where the top left rule matters
  */
-static void test_watertight_grid(const char *name, const float snap, const uint32_t seed) {
-    constexpr uint32_t W = 61;
-    constexpr uint32_t H = 47;
+static void test_watertight_grid(const char *name, const uint32_t W, const uint32_t H, const float snap, const uint32_t seed) {
     constexpr int CELLS = 9;
-    constexpr float CELL = 9.0f;
+    const float CELL = static_cast<float>(std::max(W, H)) / (CELLS - 2);
 
     buffers_t buf(W, H);
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> jitter(-0.45f * CELL, 0.45f * CELL);
+    // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that dont overlap
+    std::uniform_real_distribution<float> jitter(-0.2f * CELL, 0.2f * CELL);
     std::bernoulli_distribution coin(0.5);
 
     // grid points from -CELL to past the far edge, the border ones stay put so the grid covers everything
@@ -94,8 +104,8 @@ static void test_watertight_grid(const char *name, const float snap, const uint3
     for (int j = 0; j <= CELLS; ++j) {
         for (int i = 0; i <= CELLS; ++i) {
             const bool border = i == 0 || j == 0 || i == CELLS || j == CELLS;
-            float x = -CELL + i * (W + 2 * CELL) / CELLS + (border ? 0.0f : jitter(rng));
-            float y = -CELL + j * (H + 2 * CELL) / CELLS + (border ? 0.0f : jitter(rng));
+            float x = -CELL + i * CELL + (border ? 0.0f : jitter(rng));
+            float y = -CELL + j * CELL + (border ? 0.0f : jitter(rng));
             if (snap > 0.0f) {
                 x = std::round(x / snap) * snap;
                 y = std::round(y / snap) * snap;
@@ -107,6 +117,7 @@ static void test_watertight_grid(const char *name, const float snap, const uint3
 
     std::vector<int> hits(W * H, 0);
     int triangles = 0;
+    buf.clear();
 
     const auto add = [&](const int ja, const int ia, const int jb, const int ib, const int jc, const int ic) {
         float x[3] = {gx[ja][ia], gx[jb][ib], gx[jc][ic]};
@@ -117,9 +128,7 @@ static void test_watertight_grid(const char *name, const float snap, const uint3
             std::swap(y[1], y[2]);
         }
 
-        buf.clear();
-        fill_flat(buf, x, y);
-        for (uint32_t p = 0; p < W * H; ++p) hits[p] += buf.fb->buffer[p] != 0;
+        fill_flat(buf, x, y, hits);
         ++triangles;
     };
 
@@ -149,30 +158,48 @@ static void test_watertight_grid(const char *name, const float snap, const uint3
 /**
  * @brief many thin triangles around one vertex that sits exactly on a pixel center
  */
-static void test_watertight_fan() {
+/**
+ * @brief thin triangles around one shared vertex, the pixel under it has to be drawn exactly once
+ * @param radius small fans take the float path, big ones the double path
+ */
+static void test_watertight_fan(const char *name, const float cx, const float cy, const float radius) {
     constexpr uint32_t W = 40;
     constexpr uint32_t H = 40;
     constexpr int SLICES = 37;
 
     buffers_t buf(W, H);
+    buf.clear();
     std::vector<int> hits(W * H, 0);
-    const float cx = 20.5f;
-    const float cy = 19.5f;
 
+    // the outer corners are snapped once, so neighbouring slices really share them
+    float rim_x[SLICES];
+    float rim_y[SLICES];
     for (int s = 0; s < SLICES; ++s) {
-        const float a0 = 6.28318530718f * s / SLICES;
-        const float a1 = 6.28318530718f * (s + 1) / SLICES;
-        const float x[3] = {cx, cx + 100.0f * std::cos(a0), cx + 100.0f * std::cos(a1)};
-        const float y[3] = {cy, cy + 100.0f * std::sin(a0), cy + 100.0f * std::sin(a1)};
-
-        buf.clear();
-        fill_flat(buf, x, y);
-        for (uint32_t p = 0; p < W * H; ++p) hits[p] += buf.fb->buffer[p] != 0;
+        const float a = 6.28318530718f * s / SLICES;
+        rim_x[s] = dwrast::simd::snap_to_subpixel(cx + radius * std::cos(a));
+        rim_y[s] = dwrast::simd::snap_to_subpixel(cy + radius * std::sin(a));
     }
 
+    for (int s = 0; s < SLICES; ++s) {
+        const int n = (s + 1) % SLICES;
+        const float x[3] = {cx, rim_x[s], rim_x[n]};
+        const float y[3] = {cy, rim_y[s], rim_y[n]};
+
+        fill_flat(buf, x, y, hits);
+    }
+
+    // only pixels well inside the fan count, the rim is a polygon and not a circle
     int bad = 0;
-    for (const int h : hits) bad += h != 1;
-    CHECK(bad == 0, "fan: %d pixels not hit exactly once, center pixel hit %d times", bad, hits[19 * W + 20]);
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const float dx = x + 0.5f - cx;
+            const float dy = y + 0.5f - cy;
+            if (dx * dx + dy * dy < 0.9f * radius * radius) bad += hits[y * W + x] != 1;
+        }
+    }
+
+    const int center = hits[static_cast<int>(cy) * W + static_cast<int>(cx)];
+    CHECK(bad == 0, "%s: %d pixels not hit exactly once, the pixel under the shared vertex was hit %d times", name, bad, center);
 }
 
 /**
@@ -205,10 +232,10 @@ static void test_perspective_interpolation() {
         tri.var[k][0] = v[k];
     }
 
-    const float area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    const double area = dwrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
     pixel_rect_t bounds;
     dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, area, bounds, passthrough_shader_t{});
+    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, passthrough_shader_t{});
 
     int checked = 0;
     double worst = 0.0;
@@ -263,29 +290,51 @@ static int count_misoriented(const mesh_t &mesh) {
     return bad;
 }
 
-static void test_mesh_cube() {
-    // no normals and mixed winding: faces 1, 3 and 5 are wound the other way round
-    const char *cube =
-        "v -1 -1 -1\nv -1 -1 1\nv -1 1 -1\nv -1 1 1\nv 1 -1 -1\nv 1 -1 1\nv 1 1 -1\nv 1 1 1\n"
-        "f 1 2 4 3\nf 5 6 8 7\nf 1 5 6 2\nf 3 7 8 4\nf 1 3 7 5\nf 2 4 8 6\n";
+static const char *CUBE_POSITIONS = "v -1 -1 -1\nv -1 -1 1\nv -1 1 -1\nv -1 1 1\nv 1 -1 -1\nv 1 -1 1\nv 1 1 -1\nv 1 1 1\n";
 
+static mesh_t build_mesh_from_text(const std::string &text, const char *name) {
     obj_model model{};
-    CHECK(load_obj_text(cube, &model), "cube: parse failed");
+    CHECK(load_obj_text(text.c_str(), &model), "%s: parse failed", name);
 
     mesh_t mesh;
-    CHECK(mesh_build(&model, 1.0471976f, &mesh), "cube: build failed");
+    CHECK(mesh_build(&model, 1.0471976f, &mesh), "%s: build failed", name);
     obj_free(&model);
+    return mesh;
+}
 
-    CHECK(mesh.triangle_count() == 12, "cube: %zu triangles", mesh.triangle_count());
-    // 90 deg edges are sharper than the crease angle, every corner of every face needs its own normal
-    CHECK(mesh.vertex_count() == 24, "cube: %zu render vertexes, expected 24", mesh.vertex_count());
-    CHECK(count_misoriented(mesh) == 0, "cube: %d triangles wound against their normals", count_misoriented(mesh));
-    CHECK(mesh.uniform_color, "cube: should have one color");
-
-    // flat cube faces: every vertex normal equals its face normal and points away from the center
+static int count_outward(const mesh_t &mesh) {
     int outward = 0;
     for (size_t v = 0; v < mesh.vertex_count(); ++v) outward += vec3f_dot(mesh.normals[v], mesh.positions[v]) > 0.0f;
-    CHECK(outward == 24 || outward == 0, "cube: normals of a closed mesh should all point out or all in, %d of 24 point out", outward);
+    return outward;
+}
+
+/**
+ * @brief no normals in the file and 2 of the 6 faces wound the wrong way round
+ */
+static void test_mesh_cube_mixed_winding() {
+    const std::string text = std::string(CUBE_POSITIONS) +
+        "f 1 2 4 3\nf 5 6 8 7\nf 1 5 6 2\nf 3 7 8 4\nf 1 3 7 5\nf 2 6 8 4\n";
+    const mesh_t mesh = build_mesh_from_text(text, "mixed cube");
+
+    CHECK(mesh.triangle_count() == 12, "mixed cube: %zu triangles", mesh.triangle_count());
+    // 90 deg edges are sharper than the crease angle, every corner of every face needs its own normal
+    CHECK(mesh.vertex_count() == 24, "mixed cube: %zu render vertexes, expected 24", mesh.vertex_count());
+    CHECK(mesh.reoriented_triangles == 4, "mixed cube: %zu triangles flipped, expected the 2 wrong quads", mesh.reoriented_triangles);
+    CHECK(count_misoriented(mesh) == 0, "mixed cube: %d triangles wound against their normals", count_misoriented(mesh));
+    CHECK(count_outward(mesh) == 24, "mixed cube: %d of 24 normals point out, the majority was outward", count_outward(mesh));
+    CHECK(mesh.uniform_color, "mixed cube: should have one color");
+}
+
+/**
+ * @brief consistently wound inside out, that is how the file wants it and has to stay that way
+ */
+static void test_mesh_cube_inside_out() {
+    const std::string text = std::string(CUBE_POSITIONS) +
+        "f 1 3 4 2\nf 5 6 8 7\nf 1 2 6 5\nf 3 7 8 4\nf 1 5 7 3\nf 2 4 8 6\n";
+    const mesh_t mesh = build_mesh_from_text(text, "inside out cube");
+
+    CHECK(mesh.reoriented_triangles == 0, "inside out cube: %zu triangles flipped, a consistent mesh must stay as it is", mesh.reoriented_triangles);
+    CHECK(count_outward(mesh) == 0, "inside out cube: %d of 24 normals point out, expected all in", count_outward(mesh));
 }
 
 static void test_mesh_smooth_sphere() {
@@ -381,15 +430,25 @@ static void test_clipping_floor() {
 int main() {
     printf("dwrast tests\n");
 
-    test_watertight_grid("grid random", 0.0f, 1);
-    test_watertight_grid("grid random", 0.0f, 2);
-    test_watertight_grid("grid half pixel snapped", 0.5f, 3);
-    test_watertight_grid("grid half pixel snapped", 0.5f, 4);
-    test_watertight_grid("grid whole pixel snapped", 1.0f, 5);
-    test_watertight_grid("grid 1/16 pixel snapped", 1.0f / 16.0f, 6);
-    test_watertight_fan();
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        test_watertight_grid("small grid, random", 61, 47, 0.0f, seed);
+        test_watertight_grid("small grid, half pixel corners", 61, 47, 0.5f, 100 + seed);
+        test_watertight_grid("small grid, whole pixel corners", 61, 47, 1.0f, 200 + seed);
+    }
+    // ~200 px cells stay on the float path, ~290 px cells are past EXACT_FLOAT_EXTENT and take the double path
+    for (uint32_t seed = 1; seed <= 4; ++seed) {
+        test_watertight_grid("big grid, random", 1400, 900, 0.0f, 300 + seed);
+        test_watertight_grid("big grid, half pixel corners", 1400, 900, 0.5f, 400 + seed);
+        test_watertight_grid("huge grid, random", 2000, 1500, 0.0f, 500 + seed);
+    }
+    test_watertight_fan("small fan around a pixel center", 20.5f, 19.5f, 30.0f);
+    test_watertight_fan("small fan around a pixel corner", 20.0f, 19.0f, 30.0f);
+    // spokes this long have products far past 2^24 subpixel units, a float only rasterizer gets the center wrong
+    test_watertight_fan("huge fan around a pixel center", 20.5f, 19.5f, 1000.0f);
+    test_watertight_fan("huge fan around a pixel corner", 20.0f, 19.0f, 1000.0f);
     test_perspective_interpolation();
-    test_mesh_cube();
+    test_mesh_cube_mixed_winding();
+    test_mesh_cube_inside_out();
     test_mesh_smooth_sphere();
     test_clipping_floor();
 

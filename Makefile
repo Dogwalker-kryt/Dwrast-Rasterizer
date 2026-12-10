@@ -6,6 +6,7 @@
 #   make rebuild         clean + build
 #   make gtk             real time preview of MODEL
 #   make bench           headless benchmark of MODEL
+#   make test            build and run the unit tests
 #   make asan            address/UB sanitizer build into build-asan/
 #   make models          generate all test models into models/
 #
@@ -26,7 +27,7 @@ SIZE_ARGS = $(if $(W),-w $(W)) $(if $(H),-h $(H))
 
 ASAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
 
-.PHONY: all build clean rebuild gtk bench asan models help
+.PHONY: all build clean rebuild gtk bench test asan models help
 
 all: build
 
@@ -55,6 +56,9 @@ gtk: build $(MODEL)
 bench: build $(MODEL)
 	$(BIN) -obj $(MODEL) -z -bench $(FRAMES) $(SIZE_ARGS) $(ARGS)
 
+test: build
+	$(BUILD_DIR)/dwrast_tests
+
 $(ASAN_DIR)/CMakeCache.txt:
 	cmake -S . -B $(ASAN_DIR) -G "$(GENERATOR)" \
 		-DCMAKE_C_FLAGS="$(ASAN_FLAGS)" \
@@ -65,4 +69,4 @@ asan: $(ASAN_DIR)/CMakeCache.txt
 	cmake --build $(ASAN_DIR)
 
 help:
-	@sed -n '1,13p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,14p' Makefile | sed 's/^# \{0,1\}//'

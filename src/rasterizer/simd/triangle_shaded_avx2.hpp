@@ -3,7 +3,6 @@
 #include "../Framebuffer/Framebuffer.hpp"
 #include <immintrin.h>
 #include <algorithm>
-#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -34,48 +33,147 @@ struct raster_triangle_t {
 };
 
 /**
+ * @brief screen positions get snapped to multiples of 1 / SUBPIXEL_STEPS pixels before rasterizing.
+ *        on that grid the edge functions can be computed exactly, see fill_triangle_shaded()
+ */
+constexpr float SUBPIXEL_STEPS = 16.0f;
+
+/**
+ * @brief triangles at most this many pixels wide and high get the fast float path.
+ *        E = fma(-dy, px - ax, dx * (py - ay)): the differences are exact on the 1/16 grid and the fma rounds only
+ *        once at the end, which can never change the sign or turn a value into 0 or away from 0. the one product
+ *        rounded on its own is dx * (py - ay), it stays below 255 * 255 px = 2^24 subpixel units and fits the
+ *        float mantissa, so the sign of E is always exact
+ */
+constexpr float EXACT_FLOAT_EXTENT = 255.0f;
+
+/**
+ * @brief edge values are multiples of 1 / 256 (two 1/16 factors multiplied), so anything above half of that is > 0
+ */
+constexpr float POSITIVE_EDGE_THRESHOLD = 1.0f / 512.0f;
+
+/**
+ * @brief rounds a screen coordinate to the subpixel grid, |v| must stay below 2^19 so the grid is representable
+ */
+__always_inline float snap_to_subpixel(const float v) {
+    return std::nearbyint(v * SUBPIXEL_STEPS) * (1.0f / SUBPIXEL_STEPS);
+}
+
+/**
+ * @brief exact signed area (times 2) of a triangle with snapped corners, (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+ * @note in double every step is exact for any on screen coordinates, so the sign (facing) is never wrong
+ */
+__always_inline double triangle_area_exact(const float x0, const float y0, const float x1, const float y1, const float x2, const float y2) {
+    return (static_cast<double>(x1) - x0) * (static_cast<double>(y2) - y0) - (static_cast<double>(y1) - y0) * (static_cast<double>(x2) - x0);
+}
+
+/**
  * @brief the 3 edges of a positive area triangle, lane k is the edge from vertex k to vertex k + 1 (lane 3 unused)
  *        E(p) = dx * (py - ay) - dy * (px - ax), a pixel is inside when E >= threshold for all 3 edges
- * @note an edge equation is always anchored at the same end of the edge (lower y, then lower x), no matter which
- *       triangle it belongs to, only its sign changes. so 2 triangles sharing an edge compute exactly opposite values
- *       for every pixel, and the top left rule gives a pixel that lies exactly on the edge to exactly one of them:
- *       no gaps and nothing drawn twice
  */
 struct edge_setup_t {
     alignas(16) float ax[4];
     alignas(16) float ay[4];
     alignas(16) float dx[4];
     alignas(16) float dy[4];
-    alignas(16) float threshold[4]; // 0 for top left edges (E >= 0 is inside), the smallest denormal for the others (E > 0)
+    alignas(16) float threshold[4]; // 0 for top left edges (E >= 0 is inside), else POSITIVE_EDGE_THRESHOLD (E > 0)
 };
 
 /**
- * @brief all 3 edges at once and without branches, which end is the anchor is random per triangle,
- *        branching on it would mispredict all the time
+ * @brief all 3 edges at once and without branches, the top left decision is random per triangle and a branch
+ *        on it would mispredict all the time
  */
 __always_inline void setup_edges(const __m128 x, const __m128 y, edge_setup_t &out) {
     const __m128 x_end = _mm_shuffle_ps(x, x, _MM_SHUFFLE(3, 0, 2, 1));
     const __m128 y_end = _mm_shuffle_ps(y, y, _MM_SHUFFLE(3, 0, 2, 1));
     const __m128 zero = _mm_setzero_ps();
-    const __m128 sign_bit = _mm_set1_ps(-0.0f);
 
     const __m128 dx = _mm_sub_ps(x_end, x);
     const __m128 dy = _mm_sub_ps(y_end, y);
 
-    // screen y points down, so for a positive area triangle the left edges go up and the top edge goes right
+    // screen y points down, so for a positive area triangle the left edges go up and the top edge goes right.
+    // a pixel center exactly on an edge belongs to the triangle only for top left edges, together with exact
+    // edge values that gives every pixel to exactly one triangle, also on vertexes shared by many triangles
     const __m128 top_left = _mm_or_ps(_mm_cmplt_ps(dy, zero), _mm_and_ps(_mm_cmpeq_ps(dy, zero), _mm_cmpgt_ps(dx, zero)));
-    const __m128 anchor_at_start = _mm_or_ps(_mm_cmplt_ps(y, y_end), _mm_and_ps(_mm_cmpeq_ps(y, y_end), _mm_cmplt_ps(x, x_end)));
 
-    // anchored at the end: the edge in its canonical direction (end -> start), negated, which is exact in floating point
-    const __m128 reverse_dx = _mm_xor_ps(_mm_sub_ps(x, x_end), sign_bit);
-    const __m128 reverse_dy = _mm_xor_ps(_mm_sub_ps(y, y_end), sign_bit);
-
-    _mm_store_ps(out.ax, _mm_blendv_ps(x_end, x, anchor_at_start));
-    _mm_store_ps(out.ay, _mm_blendv_ps(y_end, y, anchor_at_start));
-    _mm_store_ps(out.dx, _mm_blendv_ps(reverse_dx, dx, anchor_at_start));
-    _mm_store_ps(out.dy, _mm_blendv_ps(reverse_dy, dy, anchor_at_start));
-    _mm_store_ps(out.threshold, _mm_blendv_ps(_mm_set1_ps(FLT_TRUE_MIN), zero, top_left));
+    _mm_store_ps(out.ax, x);
+    _mm_store_ps(out.ay, y);
+    _mm_store_ps(out.dx, dx);
+    _mm_store_ps(out.dy, dy);
+    _mm_store_ps(out.threshold, _mm_blendv_ps(_mm_set1_ps(POSITIVE_EDGE_THRESHOLD), zero, top_left));
 }
+
+/**
+ * @brief edge values for 8 pixels of a row in float, exact for triangles up to EXACT_FLOAT_EXTENT
+ */
+struct float_edges_t {
+    __m256 dy[3];
+    __m256 px_a[3];
+    float ax[3];
+    float ay[3];
+    float dx[3];
+
+    __always_inline explicit float_edges_t(const edge_setup_t &e) {
+        for (int k = 0; k < 3; ++k) {
+            dy[k] = _mm256_set1_ps(e.dy[k]);
+            ax[k] = e.ax[k];
+            ay[k] = e.ay[k];
+            dx[k] = e.dx[k];
+        }
+    }
+
+    __always_inline void begin_tile(const int32_t tile_x) {
+        const __m256 px = _mm256_add_ps(_mm256_set1_ps(static_cast<float>(tile_x)), _mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f));
+        for (int k = 0; k < 3; ++k) px_a[k] = _mm256_sub_ps(px, _mm256_set1_ps(ax[k]));
+    }
+
+    __always_inline void row(const int32_t y, __m256 *out) const {
+        const float py = static_cast<float>(y) + 0.5f;
+        for (int k = 0; k < 3; ++k) out[k] = _mm256_fnmadd_ps(dy[k], px_a[k], _mm256_set1_ps(dx[k] * (py - ay[k])));
+    }
+};
+
+/**
+ * @brief the same in double for big triangles, exact for any coordinate on the subpixel grid. the values get
+ *        rounded to float afterwards, which keeps their sign and never turns them into 0
+ */
+struct double_edges_t {
+    __m256d dy[3];
+    __m256d px_a_low[3];
+    __m256d px_a_high[3];
+    double ax[3];
+    double ay[3];
+    double dx[3];
+
+    __always_inline explicit double_edges_t(const edge_setup_t &e) {
+        for (int k = 0; k < 3; ++k) {
+            dy[k] = _mm256_set1_pd(e.dy[k]);
+            ax[k] = e.ax[k];
+            ay[k] = e.ay[k];
+            dx[k] = e.dx[k];
+        }
+    }
+
+    __always_inline void begin_tile(const int32_t tile_x) {
+        const __m256d x = _mm256_set1_pd(static_cast<double>(tile_x));
+        const __m256d px_low = _mm256_add_pd(x, _mm256_setr_pd(0.5, 1.5, 2.5, 3.5));
+        const __m256d px_high = _mm256_add_pd(x, _mm256_setr_pd(4.5, 5.5, 6.5, 7.5));
+        for (int k = 0; k < 3; ++k) {
+            px_a_low[k] = _mm256_sub_pd(px_low, _mm256_set1_pd(ax[k]));
+            px_a_high[k] = _mm256_sub_pd(px_high, _mm256_set1_pd(ax[k]));
+        }
+    }
+
+    __always_inline void row(const int32_t y, __m256 *out) const {
+        const double py = static_cast<double>(y) + 0.5;
+        for (int k = 0; k < 3; ++k) {
+            const __m256d c = _mm256_set1_pd(dx[k] * (py - ay[k]));
+            const __m128 low = _mm256_cvtpd_ps(_mm256_fnmadd_pd(dy[k], px_a_low[k], c));
+            const __m128 high = _mm256_cvtpd_ps(_mm256_fnmadd_pd(dy[k], px_a_high[k], c));
+            out[k] = _mm256_insertf128_ps(_mm256_castps128_ps256(low), high, 1);
+        }
+    }
+};
 
 /**
  * @brief smallest / largest of lanes 0 to 2, lane 3 has to be a copy of one of them
@@ -114,39 +212,18 @@ __always_inline bool triangle_pixel_bounds(const float x0, const float y0, const
 }
 
 /**
- * @brief depth tests and shades every pixel center inside the triangle, 8 pixels at a time
- * @param area signed, (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0), either winding gets filled, must not be 0
- * @param bounds from triangle_pixel_bounds(), must lie inside fb and db
- * @param shader __m256i shade(const __m256 *varyings) const, returns 8 packed ARGB colors.
- *        it only runs for pixels that passed the depth test
- * @note the result of a pixel never depends on bounds, so splitting the screen into tiles gives the same image
+ * @brief the pixel loop of fill_triangle_shaded(), Edges computes the edge values of a row
  */
-template <int N, typename Shader>
-inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, float area, const pixel_rect_t &bounds, const Shader &shader) {
-    // walk the corners as 0, i1, i2 so the area is always positive
-    const int flip = area < 0.0f;
-    const int i1 = 1 + flip;
-    const int i2 = 2 - flip;
-    area = std::fabs(area);
+template <int N, typename Edges, typename Shader>
+inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, const int i1, const int i2, const float area,
+                               const edge_setup_t &edges, const pixel_rect_t &bounds, const Shader &shader) {
+    Edges edge_values(edges);
 
-    const __m128 xs = _mm_setr_ps(tri.x[0], tri.x[i1], tri.x[i2], tri.x[0]);
-    const __m128 ys = _mm_setr_ps(tri.y[0], tri.y[i1], tri.y[i2], tri.y[0]);
-    const int32_t x_first = bounds.min_x;
-    const int32_t x_last = bounds.max_x;
-    const int32_t y_first = bounds.min_y;
-    const int32_t y_last = bounds.max_y;
-
-    // edge values: ev01 is the barycentric weight of v2 times area, ev12 the one of v0 and ev20 the one of v1
-    edge_setup_t edges;
-    setup_edges(xs, ys, edges);
-
-    const __m256 dy01 = _mm256_set1_ps(edges.dy[0]);
-    const __m256 dy12 = _mm256_set1_ps(edges.dy[1]);
-    const __m256 dy20 = _mm256_set1_ps(edges.dy[2]);
     const __m256 threshold01 = _mm256_set1_ps(edges.threshold[0]);
     const __m256 threshold12 = _mm256_set1_ps(edges.threshold[1]);
     const __m256 threshold20 = _mm256_set1_ps(edges.threshold[2]);
 
+    // edge values: ev01 is the barycentric weight of v2 times area, ev12 the one of v0 and ev20 the one of v1
     // value = v0 + (v1 - v0) * ev20 / area + (v2 - v0) * ev01 / area
     const float inv_area = 1.0f / area;
     const __m256 z0 = _mm256_set1_ps(tri.z[0]);
@@ -169,29 +246,25 @@ inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tr
         var_step2[i] = _mm256_set1_ps(tri.var[i2][i] - tri.var[0][i]);
     }
 
-    const __m256 lane_centers = _mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f);
     const __m256i lane_index = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     const __m256 one = _mm256_set1_ps(1.0f);
     const size_t stride = fb->width;
 
-    for (int32_t tile_y = y_first; tile_y <= y_last; tile_y += 8) {
-        const int32_t rows = std::min(8, y_last - tile_y + 1);
+    for (int32_t tile_y = bounds.min_y; tile_y <= bounds.max_y; tile_y += 8) {
+        const int32_t rows = std::min(8, bounds.max_y - tile_y + 1);
 
-        for (int32_t tile_x = x_first; tile_x <= x_last; tile_x += 8) {
-            const __m256i valid = _mm256_cmpgt_epi32(_mm256_set1_epi32(x_last - tile_x + 1), lane_index);
-            const __m256 px = _mm256_add_ps(_mm256_set1_ps(static_cast<float>(tile_x)), lane_centers);
-            const __m256 px_a01 = _mm256_sub_ps(px, _mm256_set1_ps(edges.ax[0]));
-            const __m256 px_a12 = _mm256_sub_ps(px, _mm256_set1_ps(edges.ax[1]));
-            const __m256 px_a20 = _mm256_sub_ps(px, _mm256_set1_ps(edges.ax[2]));
+        for (int32_t tile_x = bounds.min_x; tile_x <= bounds.max_x; tile_x += 8) {
+            const __m256i valid = _mm256_cmpgt_epi32(_mm256_set1_epi32(bounds.max_x - tile_x + 1), lane_index);
+            edge_values.begin_tile(tile_x);
 
             for (int32_t row = 0; row < rows; ++row) {
                 const int32_t y = tile_y + row;
-                const float py = static_cast<float>(y) + 0.5f;
 
-                // explicit fma, so the rounding is the same everywhere this edge gets evaluated
-                const __m256 ev01 = _mm256_fnmadd_ps(dy01, px_a01, _mm256_set1_ps(edges.dx[0] * (py - edges.ay[0])));
-                const __m256 ev12 = _mm256_fnmadd_ps(dy12, px_a12, _mm256_set1_ps(edges.dx[1] * (py - edges.ay[1])));
-                const __m256 ev20 = _mm256_fnmadd_ps(dy20, px_a20, _mm256_set1_ps(edges.dx[2] * (py - edges.ay[2])));
+                __m256 ev[3];
+                edge_values.row(y, ev);
+                const __m256 ev01 = ev[0];
+                const __m256 ev12 = ev[1];
+                const __m256 ev20 = ev[2];
 
                 const __m256i coverage = _mm256_and_si256(
                     _mm256_and_si256(
@@ -231,6 +304,38 @@ inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tr
                 _mm256_maskstore_epi32(reinterpret_cast<int *>(&fb->buffer[index]), pass, color);
             }
         }
+    }
+}
+
+/**
+ * @brief depth tests and shades every pixel center inside the triangle, 8 pixels at a time
+ * @param tri corners must be snapped with snap_to_subpixel()
+ * @param area from triangle_area_exact(), either winding gets filled, must not be 0
+ * @param bounds from triangle_pixel_bounds(), must lie inside fb and db
+ * @param shader __m256i shade(const __m256 *varyings) const, returns 8 packed ARGB colors.
+ *        it only runs for pixels that passed the depth test
+ * @note the edge functions are computed exactly (in float for small triangles, in double for big ones), so
+ *       the top left rule works: triangles sharing edges or vertexes never leave a gap or draw a pixel twice
+ * @note the result of a pixel never depends on bounds, so splitting the screen into tiles gives the same image
+ */
+template <int N, typename Shader>
+inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, const float area, const pixel_rect_t &bounds, const Shader &shader) {
+    // walk the corners as 0, i1, i2 so the area is always positive
+    const int flip = area < 0.0f;
+    const int i1 = 1 + flip;
+    const int i2 = 2 - flip;
+
+    const __m128 xs = _mm_setr_ps(tri.x[0], tri.x[i1], tri.x[i2], tri.x[0]);
+    const __m128 ys = _mm_setr_ps(tri.y[0], tri.y[i1], tri.y[i2], tri.y[0]);
+
+    edge_setup_t edges;
+    setup_edges(xs, ys, edges);
+
+    const float extent = std::max(max_lane(xs) - min_lane(xs), max_lane(ys) - min_lane(ys));
+    if (extent <= EXACT_FLOAT_EXTENT) {
+        fill_triangle_core<N, float_edges_t>(fb, db, tri, i1, i2, std::fabs(area), edges, bounds, shader);
+    } else {
+        fill_triangle_core<N, double_edges_t>(fb, db, tri, i1, i2, std::fabs(area), edges, bounds, shader);
     }
 }
 
