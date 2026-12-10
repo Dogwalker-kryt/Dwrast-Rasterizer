@@ -9,6 +9,7 @@
 #include "../src/render/shading.hpp"
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -408,8 +409,8 @@ static void test_clipping_floor() {
 
     const mat4f_t model = mat4f_identity();
     render_settings_t settings;
-    render_scratch_t scratch;
-    render_mesh(buf.fb, buf.db, &floor, &model, &camera, &settings, &scratch);
+    renderer_t renderer(1);
+    renderer.render_mesh(buf.fb, buf.db, &floor, &model, &camera, &settings, nullptr);
 
     // horizon: tan(pitch) / tan(fov / 2) above the center
     const float horizon_y = (1.0f - std::tan(0.3f) / std::tan(camera.fov_y * 0.5f)) * H * 0.5f;
@@ -425,6 +426,126 @@ static void test_clipping_floor() {
 
     CHECK(sky_drawn == 0, "clipping: %d pixels drawn above the horizon (y %.1f)", sky_drawn, horizon_y);
     CHECK(floor_missing == 0, "clipping: %d floor pixels missing below the horizon (y %.1f)", floor_missing, horizon_y);
+}
+
+/**
+ * @brief obj text of a scene with everything the binning has to get right: thousands of triangles over several
+ *        chunks, exact duplicates in other colors much later in the mesh (whoever is drawn first has to win the
+ *        depth tie), a floor running behind the camera that needs clipping, and triangles spanning many tiles
+ */
+static std::string soup_obj_text(const uint32_t seed) {
+    constexpr int TRIANGLES = 2500;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> center(-1.2f, 1.2f);
+    std::uniform_real_distribution<float> offset(-0.25f, 0.25f);
+    std::uniform_real_distribution<float> big_offset(-1.5f, 1.5f);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+
+    std::string text;
+    char line[160];
+    float corners[TRIANGLES][3][3];
+    for (int t = 0; t < TRIANGLES; ++t) {
+        const bool big = t % 97 == 0;
+        const float c[3] = {center(rng), center(rng), center(rng)};
+        for (int k = 0; k < 3; ++k) {
+            for (int a = 0; a < 3; ++a) corners[t][k][a] = c[a] + (big ? big_offset(rng) : offset(rng));
+        }
+    }
+    // the same positions twice, the second copy in other colors
+    for (int copy = 0; copy < 2; ++copy) {
+        for (int t = 0; t < TRIANGLES; ++t) {
+            for (int k = 0; k < 3; ++k) {
+                snprintf(line, sizeof(line), "v %f %f %f %f %f %f\n", corners[t][k][0], corners[t][k][1], corners[t][k][2], unit(rng), unit(rng), unit(rng));
+                text += line;
+            }
+        }
+    }
+    for (int t = 0; t < 2 * TRIANGLES; ++t) {
+        snprintf(line, sizeof(line), "f %d %d %d\n", 3 * t + 1, 3 * t + 2, 3 * t + 3);
+        text += line;
+    }
+
+    // floor far past the camera in every direction
+    const int base = 6 * TRIANGLES;
+    text += "v -60 -1.4 -60 0.8 0.8 0.8\nv 60 -1.4 -60 0.8 0.8 0.8\nv 60 -1.4 60 0.8 0.8 0.8\nv -60 -1.4 60 0.8 0.8 0.8\n";
+    snprintf(line, sizeof(line), "f %d %d %d %d\n", base + 1, base + 4, base + 3, base + 2);
+    text += line;
+    return text;
+}
+
+/**
+ * @brief every thread count has to give the bit for bit same color and depth as one thread
+ */
+static void test_threads_match_single() {
+    const mesh_t mesh = build_mesh_from_text(soup_obj_text(7), "soup");
+    CHECK(mesh.triangle_count() > 4000, "soup: only %zu triangles, needs several binning chunks", mesh.triangle_count());
+
+    const mat4f_t model = mat4f_identity();
+    const color_t background = 0xFF203040;
+    // 1100 x 1000 is big enough for 64 px tiles, the others get 32 px ones
+    const uint32_t sizes[][2] = {{333, 217}, {64, 64}, {1, 1}, {130, 7}, {1100, 1000}};
+    const unsigned thread_counts[] = {3, 8, 0};
+
+    struct view_t {
+        float distance, yaw, pitch;
+    };
+    // outside, close up, and inside the soup with the floor behind the camera
+    const view_t views[] = {{4.0f, 0.4f, 0.3f}, {1.6f, 2.0f, -0.2f}, {0.0f, 1.0f, 0.15f}};
+
+    renderer_t single(1);
+    std::vector<std::unique_ptr<renderer_t>> threaded;
+    for (const unsigned n : thread_counts) threaded.push_back(std::make_unique<renderer_t>(n));
+
+    int cases = 0;
+    int mismatched = 0;
+    for (const auto &size : sizes) {
+        buffers_t expected(size[0], size[1]);
+        buffers_t actual(size[0], size[1]);
+        const size_t pixels = static_cast<size_t>(size[0]) * size[1];
+
+        for (const view_t &view : views) {
+            camera_t camera;
+            camera.distance = view.distance;
+            camera.yaw = view.yaw;
+            camera.pitch = view.pitch;
+
+            for (int shade = 0; shade < SHADE_MODE_COUNT; ++shade) {
+                for (const bool cull : {false, true}) {
+                    render_settings_t settings;
+                    settings.shade = static_cast<shade_mode_t>(shade);
+                    settings.cull_backfaces = cull;
+
+                    single.render_mesh(expected.fb, expected.db, &mesh, &model, &camera, &settings, &background);
+
+                    for (const auto &renderer : threaded) {
+                        // garbage first, the clear has to reach every pixel
+                        std::fill_n(actual.fb->buffer, pixels, 0xDEADBEEFu);
+                        std::fill_n(actual.db->buffer, pixels, -1.0f);
+                        renderer->render_mesh(actual.fb, actual.db, &mesh, &model, &camera, &settings, &background);
+
+                        ++cases;
+                        const bool same = std::memcmp(expected.fb->buffer, actual.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
+                                          std::memcmp(expected.db->buffer, actual.db->buffer, pixels * sizeof(float)) == 0;
+                        if (!same && mismatched++ < 5) {
+                            printf("    differs: %ux%u, %u threads, view %d, %s, cull %d\n", size[0], size[1], renderer->threads(),
+                                   static_cast<int>(&view - views), shade_mode_name(settings.shade), cull);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(mismatched == 0, "threads: %d of %d renders differ from the single threaded one", mismatched, cases);
+
+    // the soup has to actually show up, else the comparison proves nothing
+    buffers_t buf(200, 150);
+    camera_t camera;
+    camera.distance = 4.0f;
+    render_settings_t settings;
+    single.render_mesh(buf.fb, buf.db, &mesh, &model, &camera, &settings, &background);
+    int drawn = 0;
+    for (size_t p = 0; p < 200 * 150; ++p) drawn += buf.fb->buffer[p] != background;
+    CHECK(drawn > 200 * 150 / 4, "threads: only %d pixels of the soup drawn", drawn);
 }
 
 int main() {
@@ -451,6 +572,7 @@ int main() {
     test_mesh_cube_inside_out();
     test_mesh_smooth_sphere();
     test_clipping_floor();
+    test_threads_match_single();
 
     printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

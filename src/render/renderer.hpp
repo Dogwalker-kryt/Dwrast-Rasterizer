@@ -3,8 +3,9 @@
 #include "../rasterizer/Framebuffer/Framebuffer.hpp"
 #include "camera.hpp"
 #include "mesh.hpp"
+#include "../rasterizer/colors.h"
 #include <cstdint>
-#include <vector>
+#include <memory>
 
 enum shade_mode_t : uint8_t {
     SHADE_FLAT,    // one color per triangle
@@ -26,18 +27,34 @@ struct render_settings_t {
 };
 
 /**
- * @brief per vertex buffers, kept between frames so rendering doesnt allocate every frame
+ * @brief draws meshes, owns the worker threads and the buffers it reuses from frame to frame
+ * @note with more than one thread the screen gets split into tiles: every thread first sorts a range of the
+ *       triangles into the tiles they touch, then draws whole tiles. the image is bit for bit the same as
+ *       with one thread, every pixel still sees the triangles in mesh order
  */
-struct render_scratch_t {
-    std::vector<vec4f_t> clip;      // clip space position
-    std::vector<vec4f_t> screen;    // x and y in pixels, NDC depth, 1 / w. only set when in front of the near plane
-    std::vector<vec3f_t> normals;   // view space, only set when the shade mode needs them
-    std::vector<uint16_t> outcodes; // clip planes the vertex is outside of
-};
+class renderer_t {
+public:
+    /**
+     * @param threads 0 = one per hardware thread
+     */
+    explicit renderer_t(unsigned threads = 1);
+    ~renderer_t();
 
-/**
- * @brief transforms, clips, lights and rasterizes every triangle of mesh
- * @param db same size as fb, gets depth tested against, clear both before the first mesh of a frame
- */
-void render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
-                 const camera_t *camera, const render_settings_t *settings, render_scratch_t *scratch);
+    renderer_t(const renderer_t &) = delete;
+    renderer_t &operator=(const renderer_t &) = delete;
+
+    unsigned threads() const;
+
+    /**
+     * @brief transforms, clips, lights and rasterizes every triangle of mesh
+     * @param db same size as fb, gets depth tested against
+     * @param clear_color when set fb gets cleared to it and db to infinity first, faster than clearing them
+     *        yourself because every thread clears its own tiles. without it they keep what they have
+     */
+    void render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
+                     const camera_t *camera, const render_settings_t *settings, const color_t *clear_color);
+
+private:
+    struct state_t;
+    std::unique_ptr<state_t> state_;
+};

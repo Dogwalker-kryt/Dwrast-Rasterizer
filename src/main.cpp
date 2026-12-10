@@ -14,6 +14,7 @@
 namespace {
 
 constexpr unsigned long MAX_FRAMEBUFFER_SIDE = 16384;
+constexpr unsigned long MAX_THREADS = 256;
 
 void print_usage() {
     printf(
@@ -26,6 +27,7 @@ void print_usage() {
         "  -h, -height <px>   framebuffer height (default %d)\n"
         "  -shade <mode>      flat, smooth or normals (default smooth)\n"
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
+        "  -threads <n>       render threads, 0 = one per cpu core (default 0)\n"
         "  -bench <frames>    render frames during one camera turn and print frame times\n"
         "  -z, -depth         depth buffer for the demo triangles (always on for models)\n"
         "  -help              show this\n"
@@ -112,6 +114,15 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
                 return false;
             }
             ++i;
+        } else if (is("-threads")) {
+            unsigned long threads = 0;
+            if (!need_value("a thread count")) return false;
+            if (!parse_uint(value, 0, MAX_THREADS, &threads)) {
+                log_error(ANSI_BOLD "-threads" ANSI_RESET " needs a count between " ANSI_BOLD "0" ANSI_RESET " and " ANSI_BOLD "%lu" ANSI_RESET, MAX_THREADS);
+                return false;
+            }
+            state->threads = static_cast<unsigned>(threads);
+            ++i;
         } else if (is("-bench")) {
             unsigned long frames = 0;
             if (!need_value("a frame count")) return false;
@@ -155,8 +166,11 @@ int run(application_t *state, const int argc, char **argv) {
     }
 
     if (state->has_model) {
+        state->renderer = std::make_unique<renderer_t>(state->threads);
         log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s",
                  shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off");
+        log_info("threads       " ANSI_BOLD "%u" ANSI_RESET "%s", state->renderer->threads(),
+                 state->renderer->threads() > 1 ? ANSI_GRAY " · screen split into 32 or 64 px tiles" ANSI_RESET : "");
     }
 
     if (state->bench_frames) run_benchmark(state);

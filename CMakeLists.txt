@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(PkgConfig REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
 
 # everything except the window, shared by the app and the tests
@@ -20,6 +21,7 @@ set(DWRAST_CORE_SOURCES
     src/obj_parser/obj_parser.c
     src/render/mesh.cpp
     src/render/renderer.cpp
+    src/render/thread_pool.cpp
 )
 
 set(DWRAST_COMPILE_OPTIONS
@@ -47,6 +49,7 @@ target_compile_definitions(dwrast_rasterizer
 target_link_libraries(dwrast_rasterizer
     PRIVATE
         PkgConfig::GTK4
+        Threads::Threads
 )
 
 target_compile_options(dwrast_rasterizer PRIVATE ${DWRAST_COMPILE_OPTIONS})
@@ -59,5 +62,6 @@ add_executable(dwrast_tests
 )
 
 target_compile_options(dwrast_tests PRIVATE ${DWRAST_COMPILE_OPTIONS})
+target_link_libraries(dwrast_tests PRIVATE Threads::Threads)
 
 add_test(NAME dwrast_tests COMMAND dwrast_tests)

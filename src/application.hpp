@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 // corners without a vn in the file get smooth normals from the faces within this angle of their own face
@@ -39,7 +40,8 @@ struct application_t {
     camera_t camera{};
     camera_t home_camera{}; // what R in the window resets to
     render_settings_t settings{};
-    render_scratch_t scratch{};
+    unsigned threads = 0; // 0 = one per cpu core
+    std::unique_ptr<renderer_t> renderer;
 
     uint32_t bench_frames = 0;
 
@@ -73,7 +75,7 @@ inline void free_state(application_t *state) {
     }
 
     state->mesh = mesh_t{};
-    state->scratch = render_scratch_t{};
+    state->renderer.reset();
     state->has_model = false;
 }
 
@@ -158,15 +160,17 @@ inline void draw_triangles(dwrast::FB2 *fb) {
  * @brief clears the buffers and draws one frame, the loaded model or the demo triangles
  */
 inline void rasterize_frame(application_t *state) {
+    if (state->has_model) {
+        // the renderer clears its tiles itself, every thread its own
+        const color_t background = BLACK;
+        state->renderer->render_mesh(state->frame_buffer_, state->depth_buffer, &state->mesh, &state->model_matrix,
+                                     &state->camera, &state->settings, &background);
+        return;
+    }
+
     dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
     if (state->depth_buffer) dwrast::clear_DB(state->depth_buffer, INFINITY);
-
-    if (state->has_model) {
-        render_mesh(state->frame_buffer_, state->depth_buffer, &state->mesh, &state->model_matrix,
-                    &state->camera, &state->settings, &state->scratch);
-    } else {
-        draw_triangles(state->frame_buffer_);
-    }
+    draw_triangles(state->frame_buffer_);
 }
 
 /**
@@ -194,10 +198,11 @@ inline void run_benchmark(application_t *state) {
 
     log_bench(ANSI_BOLD "%u" ANSI_RESET " frames" ANSI_GRAY " (+%u warmup) · " ANSI_RESET
               ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " shading · culling " ANSI_RESET "%s"
-              ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
+              ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%u" ANSI_RESET ANSI_GRAY " threads · " ANSI_RESET
+              ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
               frames, warmup_frames, state->width, state->heigth,
               shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
-              frame_triangle_count(state));
+              state->renderer ? state->renderer->threads() : 1u, frame_triangle_count(state));
 
     for (uint32_t i = 0; i < warmup_frames; ++i) rasterize_frame(state);
 
