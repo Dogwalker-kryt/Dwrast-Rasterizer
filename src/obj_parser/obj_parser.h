@@ -31,6 +31,7 @@ typedef struct obj_list_idx {
 typedef struct obj_face {
     obj_list_idx *indexes;
     size_t count;
+    uint32_t material; // index into obj_model.material_names, OBJ_IDX_NONE before the first usemtl
 
 } obj_face;
 
@@ -47,10 +48,16 @@ typedef struct obj_model {
     obj_face *faces;
     size_t face_count;
 
+    char **material_libs;    // mtllib arguments as written, relative to the obj file
+    size_t material_lib_count;
+
+    char **material_names;   // every usemtl name once, in the order they first appear
+    size_t material_name_count;
+
 } obj_model;
 
 /**
- * @brief parses v, vt, vn and f lines from an already opened obj file, everything else (o, g, s, usemtl, ...) is skipped
+ * @brief parses v, vt, vn, f, mtllib and usemtl lines from an already opened obj file, everything else (o, g, s, ...) is skipped
  * @param file opened obj file
  * @param model gets zeroed and filled, must be freed with obj_free() even on failure
  * @return false on malformed input or out of memory

@@ -11,6 +11,7 @@ constexpr uint32_t NONE = UINT32_MAX;
 struct corner_t {
     uint32_t v;
     uint32_t vn;
+    uint32_t vt;
 };
 
 vec3f_t add(const vec3f_t a, const vec3f_t b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -34,6 +35,12 @@ vec3f_t normalized_or_zero(const vec3f_t v) {
 bool same_bits(const vec3f_t a, const vec3f_t b) {
     return std::memcmp(&a, &b, sizeof(vec3f_t)) == 0;
 }
+
+bool same_bits(const vec2f_t a, const vec2f_t b) {
+    return std::memcmp(&a, &b, sizeof(vec2f_t)) == 0;
+}
+
+vec3f_t multiply(const vec3f_t a, const vec3f_t b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
 
 vec3f_t color_to_rgb(const color_t color) {
     return {
@@ -159,24 +166,48 @@ size_t orient_consistently(const obj_model *model, std::vector<corner_t> &corner
 
 } // namespace
 
-bool mesh_build(const obj_model *model, const float crease_angle, mesh_t *mesh) try {
+bool mesh_build(const obj_model *model, const material_library_t *library, const float crease_angle, mesh_t *mesh) try {
     *mesh = mesh_t{};
     const size_t position_count = model->vertex_count;
 
     // fan triangulate, 3 corners per triangle
     std::vector<corner_t> corners;
+    std::vector<uint32_t> triangle_materials; // NONE = no material
     {
         size_t triangle_count = 0;
         for (size_t f = 0; f < model->face_count; ++f) triangle_count += model->faces[f].count - 2;
         corners.reserve(triangle_count * 3);
+        triangle_materials.reserve(triangle_count);
     }
 
+    const size_t material_count = library ? library->materials.size() : 0;
     for (size_t f = 0; f < model->face_count; ++f) {
         const obj_face *face = &model->faces[f];
+        const uint32_t material = face->material < material_count ? face->material : NONE;
         for (size_t k = 1; k + 1 < face->count; ++k) {
-            corners.push_back({face->indexes[0].v, face->indexes[0].vn});
-            corners.push_back({face->indexes[k].v, face->indexes[k].vn});
-            corners.push_back({face->indexes[k + 1].v, face->indexes[k + 1].vn});
+            const obj_list_idx *a = &face->indexes[0];
+            const obj_list_idx *b = &face->indexes[k];
+            const obj_list_idx *c = &face->indexes[k + 1];
+            corners.push_back({a->v, a->vn, a->vt});
+            corners.push_back({b->v, b->vn, b->vt});
+            corners.push_back({c->v, c->vn, c->vt});
+            triangle_materials.push_back(material);
+        }
+    }
+
+    // the image of a material, -1 for none, also for numbers the library has no image for
+    const auto image_of = [library](const uint32_t material) {
+        if (material == NONE) return -1;
+        const int image = library->materials[material].image;
+        return image >= 0 && static_cast<size_t>(image) < library->images.size() ? image : -1;
+    };
+
+    // textures only when at least one triangle has one, otherwise the mesh renders without
+    bool textured = false;
+    for (const uint32_t m : triangle_materials) {
+        if (image_of(m) >= 0) {
+            textured = true;
+            break;
         }
     }
 
@@ -239,33 +270,60 @@ bool mesh_build(const obj_model *model, const float crease_angle, mesh_t *mesh) 
         mesh->face_normals[t] = scale(mesh->face_normals[t], -1.0f);
     }
 
-    // merge corners with the same position and normal, every position keeps a chain of its render vertexes
+    // merge corners with the same position, normal, uv and material, every position keeps a chain of its render vertexes
     std::vector<uint32_t> chain_head(position_count, NONE);
     std::vector<uint32_t> chain_next;
+    std::vector<uint32_t> vertex_materials;
 
     mesh->indexes.reserve(corners.size());
     mesh->positions.reserve(position_count);
     mesh->normals.reserve(position_count);
     mesh->colors.reserve(position_count);
     chain_next.reserve(position_count);
+    vertex_materials.reserve(position_count);
+    if (textured) mesh->uvs.reserve(position_count);
 
     for (size_t i = 0; i < corners.size(); ++i) {
-        const uint32_t v = corners[i].v;
+        const corner_t c = corners[i];
         const vec3f_t n = corner_normals[i];
+        const uint32_t material = triangle_materials[i / 3];
+        const material_t *m = material != NONE ? &library->materials[material] : nullptr;
 
-        uint32_t found = chain_head[v];
-        while (found != NONE && !same_bits(mesh->normals[found], n)) found = chain_next[found];
+        // obj has v going up, images are stored from the top row down
+        vec2f_t uv = {0.0f, 0.0f};
+        if (textured && image_of(material) >= 0 && c.vt != OBJ_IDX_NONE) {
+            const vec2f_t t = model->texcoords[c.vt];
+            uv = {t.x * m->uv_scale.x + m->uv_offset.x, 1.0f - (t.y * m->uv_scale.y + m->uv_offset.y)};
+        }
+
+        uint32_t found = chain_head[c.v];
+        while (found != NONE && !(same_bits(mesh->normals[found], n) && vertex_materials[found] == material &&
+                                  (!textured || same_bits(mesh->uvs[found], uv)))) {
+            found = chain_next[found];
+        }
 
         if (found == NONE) {
             found = static_cast<uint32_t>(mesh->positions.size());
-            mesh->positions.push_back(model_position(model, v));
+            const vec3f_t diffuse = m ? m->diffuse : vec3f_t{1.0f, 1.0f, 1.0f};
+            mesh->positions.push_back(model_position(model, c.v));
             mesh->normals.push_back(n);
-            mesh->colors.push_back(color_to_rgb(model->vertexes[v].color));
-            chain_next.push_back(chain_head[v]);
-            chain_head[v] = found;
+            mesh->colors.push_back(multiply(color_to_rgb(model->vertexes[c.v].color), diffuse));
+            if (textured) mesh->uvs.push_back(uv);
+            vertex_materials.push_back(material);
+            chain_next.push_back(chain_head[c.v]);
+            chain_head[c.v] = found;
         }
 
         mesh->indexes.push_back(found);
+    }
+
+    if (textured) {
+        mesh->textures.reserve(library->images.size() + 1);
+        mesh->textures.push_back(texture_white());
+        for (const image_t &image : library->images) mesh->textures.push_back(texture_build(image));
+
+        mesh->triangle_textures.resize(triangle_count);
+        for (size_t t = 0; t < triangle_count; ++t) mesh->triangle_textures[t] = static_cast<uint32_t>(image_of(triangle_materials[t]) + 1);
     }
 
     mesh->face_colors.resize(triangle_count);

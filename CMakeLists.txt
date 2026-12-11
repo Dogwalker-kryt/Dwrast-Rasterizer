@@ -22,6 +22,12 @@ set(DWRAST_CORE_SOURCES
     src/render/mesh.cpp
     src/render/renderer.cpp
     src/render/thread_pool.cpp
+    src/render/material.cpp
+    src/render/texture.cpp
+    src/image/inflate.cpp
+    src/image/png.cpp
+    src/image/jpeg.cpp
+    src/image/image.cpp
 )
 
 set(DWRAST_COMPILE_OPTIONS
@@ -58,10 +64,13 @@ enable_testing()
 
 add_executable(dwrast_tests
     tests/test_main.cpp
+    tests/test_image.cpp
+    tests/test_texture.cpp
     ${DWRAST_CORE_SOURCES}
 )
 
 target_compile_options(dwrast_tests PRIVATE ${DWRAST_COMPILE_OPTIONS})
 target_link_libraries(dwrast_tests PRIVATE Threads::Threads)
+target_compile_definitions(dwrast_tests PRIVATE DWRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
 
 add_test(NAME dwrast_tests COMMAND dwrast_tests)

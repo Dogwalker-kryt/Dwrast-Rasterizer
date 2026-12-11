@@ -124,6 +124,55 @@ FAIL:
     return false;
 }
 
+/**
+ * @brief copies the rest of the line without the blanks around it, *out is NULL when that is empty
+ * @return false when out of memory
+ */
+static bool copy_argument(const char *s, char **out) {
+    *out = NULL;
+    s = skip_blank(s);
+    size_t length = strcspn(s, "\r\n");
+    while (length > 0 && (s[length - 1] == ' ' || s[length - 1] == '\t')) --length;
+    if (length == 0) return true;
+
+    char *copy = malloc(length + 1);
+    if (!copy) return false;
+    memcpy(copy, s, length);
+    copy[length] = '\0';
+    *out = copy;
+    return true;
+}
+
+/**
+ * @brief index of name in model->material_names, adds it when it is new
+ * @return false when out of memory
+ */
+static bool find_or_add_material(obj_model *model, size_t *capacity, char *name, uint32_t *index) {
+    for (size_t i = 0; i < model->material_name_count; ++i) {
+        if (strcmp(model->material_names[i], name) == 0) {
+            free(name);
+            *index = (uint32_t)i;
+            return true;
+        }
+    }
+
+    if (model->material_name_count >= OBJ_IDX_NONE - 1 ||
+        !grow_array((void**)&model->material_names, capacity, model->material_name_count + 1, sizeof(char *))) {
+        free(name);
+        return false;
+    }
+    *index = (uint32_t)model->material_name_count;
+    model->material_names[model->material_name_count++] = name;
+    return true;
+}
+
+static inline bool starts_with_keyword(const char *s, const char *keyword) {
+    const size_t length = strlen(keyword);
+    if (strncmp(s, keyword, length) != 0) return false;
+    const char next = s[length];
+    return next == ' ' || next == '\t' || next == '\r' || next == '\n' || next == '\0';
+}
+
 static inline uint32_t float_to_channel(const float value) {
     const float clamped = value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
     return (uint32_t)(clamped * 255.0f + 0.5f);
@@ -137,6 +186,9 @@ bool obj_parse_file(FILE *file, obj_model *model) {
     size_t texcoords_capacity = 0;
     size_t normals_capacity = 0;
     size_t face_capacity = 0;
+    size_t library_capacity = 0;
+    size_t material_capacity = 0;
+    uint32_t current_material = OBJ_IDX_NONE;
 
     char line[OBJ_LINE_MAX];
     size_t line_number = 0;
@@ -196,11 +248,38 @@ bool obj_parse_file(FILE *file, obj_model *model) {
             if (!grow_array((void**)&model->faces, &face_capacity, model->face_count + 1, sizeof(obj_face))) goto OOM;
             if (!parse_face(s + 2, model, &model->faces[model->face_count])) goto PARSE_ERROR;
 
+            model->faces[model->face_count].material = current_material;
             model->face_count++;
             continue;
         }
 
-        // comments, empty lines, o, g, s, usemtl, mtllib, l, p, ... are ignored for now
+        // usemtl name: the faces after it use that material
+        if (starts_with_keyword(s, "usemtl")) {
+            char *name;
+            if (!copy_argument(s + 6, &name)) goto OOM;
+            if (!name) {
+                // an empty usemtl goes back to no material
+                current_material = OBJ_IDX_NONE;
+                continue;
+            }
+            if (!find_or_add_material(model, &material_capacity, name, &current_material)) goto OOM;
+            continue;
+        }
+
+        // mtllib file [file ...], kept as one string, the loader splits it if there is no file with that whole name
+        if (starts_with_keyword(s, "mtllib")) {
+            char *name;
+            if (!copy_argument(s + 6, &name)) goto OOM;
+            if (!name) continue;
+            if (!grow_array((void**)&model->material_libs, &library_capacity, model->material_lib_count + 1, sizeof(char *))) {
+                free(name);
+                goto OOM;
+            }
+            model->material_libs[model->material_lib_count++] = name;
+            continue;
+        }
+
+        // comments, empty lines, o, g, s, l, p, ... are ignored
     }
 
     if (ferror(file)) {
@@ -237,6 +316,11 @@ void obj_free(obj_model *model) {
     if (!model) return;
 
     for (size_t i = 0; i < model->face_count; ++i) free(model->faces[i].indexes);
+
+    for (size_t i = 0; i < model->material_lib_count; ++i) free(model->material_libs[i]);
+    for (size_t i = 0; i < model->material_name_count; ++i) free(model->material_names[i]);
+    free(model->material_libs);
+    free(model->material_names);
 
     free(model->faces);
     free(model->vertexes);

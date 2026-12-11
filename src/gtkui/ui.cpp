@@ -27,8 +27,10 @@ gboolean quit_on_signal(gpointer data) {
 void set_title(application_t *state, const char *status) {
     char title[256];
     if (state->has_model) {
-        snprintf(title, sizeof(title), "DwRast  ·  %s  ·  culling %s  ·  %s  ·  %zu tris",
-                 shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
+        char filter[48] = "";
+        if (state->mesh.textured()) snprintf(filter, sizeof(filter), "  ·  %s", texture_filter_name(state->settings.filter));
+        snprintf(title, sizeof(title), "DwRast  ·  %s%s  ·  culling %s  ·  %s  ·  %zu tris",
+                 shade_mode_name(state->settings.shade), filter, state->settings.cull_backfaces ? "on" : "off",
                  status, state->mesh.triangle_count());
     } else {
         snprintf(title, sizeof(title), "DwRast  ·  demo  ·  %s", status);
@@ -159,6 +161,12 @@ gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierT
 
         case GDK_KEY_r:
             state->camera = state->home_camera;
+            break;
+
+        case GDK_KEY_t:
+            state->settings.filter = static_cast<texture_filter_t>((state->settings.filter + 1) % FILTER_COUNT);
+            log_gtk("texture filter " ANSI_BOLD "%s" ANSI_RESET "%s", texture_filter_name(state->settings.filter),
+                    state->mesh.textured() ? "" : ANSI_GRAY " (the model has no textures)" ANSI_RESET);
             break;
 
         default:

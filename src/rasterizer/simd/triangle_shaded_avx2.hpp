@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace dwrast::simd {
 
@@ -212,6 +213,23 @@ __always_inline bool triangle_pixel_bounds(const float x0, const float y0, const
 }
 
 /**
+ * @brief a shader can ask for the screen space derivatives of some of its varyings, a texture needs them to pick
+ *        its mip level: static constexpr int DERIVATIVES (how many), DERIVATIVE_FIRST (index of the first one).
+ *        it then gets shade(var, ddx, ddy) with d var / dx and d var / dy of those varyings for every pixel
+ */
+template <typename Shader, typename = void>
+struct shader_derivatives {
+    static constexpr int count = 0;
+    static constexpr int first = 0;
+};
+
+template <typename Shader>
+struct shader_derivatives<Shader, std::void_t<decltype(Shader::DERIVATIVES)>> {
+    static constexpr int count = Shader::DERIVATIVES;
+    static constexpr int first = Shader::DERIVATIVE_FIRST;
+};
+
+/**
  * @brief the pixel loop of fill_triangle_shaded(), Edges computes the edge values of a row
  */
 template <int N, typename Edges, typename Shader>
@@ -236,6 +254,25 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
     const __m256 inv_w_step2 = _mm256_set1_ps((tri.inv_w[i2] - tri.inv_w[0]) * inv_area);
     const __m256 weight1 = _mm256_set1_ps(tri.inv_w[i1] * inv_area);
     const __m256 weight2 = _mm256_set1_ps(tri.inv_w[i2] * inv_area);
+
+    // derivatives are exact, not finite differences: edge value k changes by -dy[k] per pixel in x and by dx[k] in y,
+    // and b1 = ev20 * weight1 * w differentiates to w * (weight1 * d ev20 - b1 * d(1 / w)), the same for b2 and ev01
+    constexpr int D = shader_derivatives<Shader>::count;
+    constexpr int DF = shader_derivatives<Shader>::first;
+    static_assert(D == 0 || (DF >= 0 && DF + D <= N), "derivatives of varyings the shader doesnt have");
+
+    const float dev20_dx = -edges.dy[2];
+    const float dev20_dy = edges.dx[2];
+    const float dev01_dx = -edges.dy[0];
+    const float dev01_dy = edges.dx[0];
+    const float inv_w_slope1 = (tri.inv_w[i1] - tri.inv_w[0]) * inv_area;
+    const float inv_w_slope2 = (tri.inv_w[i2] - tri.inv_w[0]) * inv_area;
+    const __m256 dinv_w_dx = _mm256_set1_ps(inv_w_slope1 * dev20_dx + inv_w_slope2 * dev01_dx);
+    const __m256 dinv_w_dy = _mm256_set1_ps(inv_w_slope1 * dev20_dy + inv_w_slope2 * dev01_dy);
+    const __m256 g1x = _mm256_set1_ps(tri.inv_w[i1] * inv_area * dev20_dx);
+    const __m256 g1y = _mm256_set1_ps(tri.inv_w[i1] * inv_area * dev20_dy);
+    const __m256 g2x = _mm256_set1_ps(tri.inv_w[i2] * inv_area * dev01_dx);
+    const __m256 g2y = _mm256_set1_ps(tri.inv_w[i2] * inv_area * dev01_dy);
 
     __m256 var0[N > 0 ? N : 1];
     __m256 var_step1[N > 0 ? N : 1];
@@ -298,7 +335,23 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
                     for (int i = 0; i < N; ++i) {
                         var[i] = _mm256_fmadd_ps(var_step1[i], b1, _mm256_fmadd_ps(var_step2[i], b2, var0[i]));
                     }
-                    color = shader.shade(var);
+
+                    if constexpr (D > 0) {
+                        const __m256 db1dx = _mm256_mul_ps(w, _mm256_fnmadd_ps(b1, dinv_w_dx, g1x));
+                        const __m256 db2dx = _mm256_mul_ps(w, _mm256_fnmadd_ps(b2, dinv_w_dx, g2x));
+                        const __m256 db1dy = _mm256_mul_ps(w, _mm256_fnmadd_ps(b1, dinv_w_dy, g1y));
+                        const __m256 db2dy = _mm256_mul_ps(w, _mm256_fnmadd_ps(b2, dinv_w_dy, g2y));
+
+                        __m256 ddx[D > 0 ? D : 1];
+                        __m256 ddy[D > 0 ? D : 1];
+                        for (int i = 0; i < D; ++i) {
+                            ddx[i] = _mm256_fmadd_ps(var_step1[DF + i], db1dx, _mm256_mul_ps(var_step2[DF + i], db2dx));
+                            ddy[i] = _mm256_fmadd_ps(var_step1[DF + i], db1dy, _mm256_mul_ps(var_step2[DF + i], db2dy));
+                        }
+                        color = shader.shade(var, ddx, ddy);
+                    } else {
+                        color = shader.shade(var);
+                    }
                 }
 
                 _mm256_maskstore_epi32(reinterpret_cast<int *>(&fb->buffer[index]), pass, color);

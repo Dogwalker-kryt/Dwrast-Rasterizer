@@ -2,7 +2,7 @@
 
 **A small CPU software rasterizer built from scratch in C++17.**
 
-DwRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
+DwRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
 
 > **Status: work in progress.** This is an experimental learning project, not a complete 3D renderer or a stable graphics library. Interfaces and features may change.
 
@@ -10,19 +10,21 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 
 - Edge-function rasterization, 8 pixels at a time with AVX2/FMA
 - **Watertight**: vertices are snapped to 1/16 pixel and edge functions are computed exactly (float for triangles up to 255 px, double above), together with the top-left fill rule. Triangles sharing an edge or vertex never leave a gap or draw a pixel twice.
-- Perspective-correct interpolation of normals and vertex colors, depth buffer with NDC depth
+- Perspective-correct interpolation of normals, vertex colors and texture coordinates, depth buffer with NDC depth
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
+- **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
+- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped) and PNM (P2, P3, P5, P6)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
-- Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices), including OBJ vertex colors (`v x y z r g b`)
-- Interactive GTK4 viewer: orbit, pan, zoom, switch shading and culling live
+- Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
+- Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling and texture filtering live
 - Headless benchmark mode and PPM (P6) output
-- Unit tests for watertightness, interpolation, mesh building, clipping and multithreaded determinism
+- Unit tests for watertightness, interpolation, mesh building, clipping, multithreaded determinism, image decoding, texture sampling and materials
 
 ## Current limitations
 
-Texture coordinates are parsed but not used yet, materials (`mtllib`/`usemtl`) are ignored, and there is one fixed light. Only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
+JPEG textures are not supported yet (convert them to PNG). Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
 
 ## Build requirements
 
@@ -64,7 +66,7 @@ Useful `make` targets:
 | `make gtk` | Open the real-time preview of `MODEL` with the depth buffer. |
 | `make bench` | Run the headless benchmark on `MODEL`. |
 | `make test` | Build and run the unit tests (`build/dwrast_tests`). |
-| `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots) into `models/`. |
+| `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus and a checkerboard plane) into `models/`. |
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
@@ -86,7 +88,7 @@ Open the interactive viewer for a model (`make gtk` does the same with a generat
 ./build/dwrast_rasterizer -gtk -obj model.obj
 ```
 
-The model spins until you drag it. The window title shows the shading mode, culling, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
+The model spins until you drag it. The window title shows the shading mode, the texture filter (for textured models), culling, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
 
 | Input | Action |
 | --- | --- |
@@ -97,6 +99,7 @@ The model spins until you drag it. The window title shows the shading mode, cull
 | `1` `2` `3` | Flat, smooth or normals shading |
 | `m` | Next shading mode |
 | `c` | Toggle back-face culling |
+| `t` | Next texture filter (nearest, bilinear, trilinear) |
 | `r` | Reset the camera |
 | `q`, `Esc` | Quit |
 
@@ -125,6 +128,7 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-width <pixels>` | `-w <pixels>` | Framebuffer width (default 1000). |
 | `-height <pixels>` | `-h <pixels>` | Framebuffer height (default 500). |
 | `-shade <mode>` | — | `flat`, `smooth` or `normals` (default `smooth`). |
+| `-filter <mode>` | — | Texture filter: `nearest`, `bilinear` or `trilinear` (default `trilinear`). |
 | `-cull` | — | Skip triangles facing away. Faster, but only correct for closed models. |
 | `-threads <n>` | — | Render threads, 0 = one per CPU core (default 0). |
 | `-bench <frames>` | — | Render the given number of frames headlessly while the camera turns once, then print frame-time statistics. |
@@ -135,13 +139,18 @@ The GTK window requires a graphical session. PPM output can be generated without
 
 ### Performance
 
-Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 threads), smooth shading, including clearing the buffers:
+Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 threads), smooth shading, including clearing the buffers. The single-threaded runs are pinned to one of the fast cores (`taskset -c 2`):
 
 | Model | Size | 1 thread | 12 threads |
 | --- | --- | --- | --- |
-| knot, 102k triangles | 1000 × 500 | 3.9 ms | 0.9 ms |
-| knot, 410k triangles | 1000 × 500 | 10.2 ms | 2.1 ms |
-| knot, 410k triangles | 1920 × 1080 | 16.3 ms | 4.0 ms |
+| knot, 102k triangles | 1000 × 500 | 4.2 ms | 0.9 ms |
+| knot, 410k triangles | 1000 × 500 | 10.7 ms | 2.3 ms |
+| knot, 410k triangles | 1920 × 1080 | 17.2 ms | 3.6 ms |
+| torus, 2.3k triangles | 1920 × 1080 | 2.3 ms | 0.6 ms |
+| textured torus, 4.1k triangles, bilinear | 1920 × 1080 | 4.9 ms | 1.0 ms |
+| textured torus, 4.1k triangles, trilinear | 1920 × 1080 | 7.3 ms | 1.3 ms |
+
+Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
 
 ## Tests
 
@@ -151,20 +160,30 @@ make test
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
 
+For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 68 generated files covering every PNG color type, bit depth, filter and compression mode, plus truncated and randomly corrupted files that have to fail cleanly. `scripts/gen_image_fixtures.py` regenerates them.
+
 ## Project layout
 
 ```text
 scripts/
-└── gen_test_models.py              # Generates the test OBJ models
+├── gen_test_models.py              # Generates the test OBJ models
+└── gen_image_fixtures.py           # Generates the image decoder test files
 tests/
-└── test_main.cpp                   # Unit tests (make test)
+├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
+├── test_image.cpp                  # Image decoder tests
+├── test_texture.cpp                # Texture, sampler and material tests
+└── data/                           # Test images and materials
 src/
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark
 ├── main.cpp                        # CLI parsing and application startup
 ├── gtkui/                          # GTK4 window, input handling and real-time loop
 ├── obj_parser/                     # Wavefront OBJ loader
+├── image/                          # PNG, TGA and PNM decoders, inflate
 ├── render/
-│   ├── mesh.*                      # OBJ -> render mesh: triangulation, normals, winding, dedupe
+│   ├── mesh.*                      # OBJ -> render mesh: triangulation, normals, winding, materials, dedupe
+│   ├── material.*                  # MTL parsing, finding and loading the textures
+│   ├── texture.*                   # Mipmapped textures
+│   ├── texture_sample.hpp          # AVX2 nearest, bilinear and trilinear sampling
 │   ├── camera.hpp                  # Orbit camera, view and projection matrices
 │   ├── shading.hpp                 # Light and the per-pixel shaders
 │   ├── renderer.*                  # Vertex stage, clipping, tile binning and drawing
@@ -180,7 +199,7 @@ src/
 
 ## Development direction
 
-Possible next steps: texture mapping with perspective-correct UVs, MTL materials, several lights, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
+Possible next steps: JPEG textures, normal maps and transparency, several lights, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
 
 ## Contributing
 

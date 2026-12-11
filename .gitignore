@@ -7,3 +7,5 @@ cmake-build-*/
 *.obj
 models/
 .cache/
+!tests/data/**/*.obj
+!tests/data/images/

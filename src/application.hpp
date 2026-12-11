@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 // corners without a vn in the file get smooth normals from the faces within this angle of their own face
@@ -97,10 +98,21 @@ inline bool load_model(application_t *state) {
     }
     const double parse_ms = elapsed_ms(start);
 
+    const auto materials_start = std::chrono::steady_clock::now();
+    material_library_t library;
+    std::vector<std::string> warnings;
+    if (!materials_load(state->obj_file_path, &model, &library, &warnings)) {
+        obj_free(&model);
+        log_error("out of memory while loading the materials");
+        return false;
+    }
+    const double materials_ms = elapsed_ms(materials_start);
+
     const auto build_start = std::chrono::steady_clock::now();
-    const bool built = mesh_build(&model, MESH_CREASE_ANGLE, &state->mesh);
+    const bool built = mesh_build(&model, &library, MESH_CREASE_ANGLE, &state->mesh);
     const size_t obj_vertexes = model.vertex_count;
     const size_t obj_faces = model.face_count;
+    const size_t material_count = model.material_name_count;
     obj_free(&model);
 
     if (!built) {
@@ -126,6 +138,18 @@ inline bool load_model(application_t *state) {
              mesh.computed_normal_corners == 0 ? "from file" : (mesh.file_normal_corners == 0 ? "computed" : "file + computed"),
              mesh.uniform_color ? "one color" : "vertex colors",
              parse_ms, build_ms);
+
+    if (material_count > 0) {
+        log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " materials · " ANSI_RESET ANSI_BOLD "%zu" ANSI_RESET
+                 ANSI_GRAY " textures%s · loaded in %.0f ms" ANSI_RESET,
+                 material_count, library.images.size(), mesh.textured() ? "" : " (none used)", materials_ms);
+        for (size_t i = 0; i < library.images.size(); ++i) {
+            log_info("              " ANSI_GRAY "texture " ANSI_RESET "%s" ANSI_GRAY " · %u × %u · %d mip levels" ANSI_RESET,
+                     library.image_paths[i].c_str(), library.images[i].width, library.images[i].heigth,
+                     mesh.textured() ? mesh.textures[i + 1].levels : 0);
+        }
+    }
+    for (const std::string &warning : warnings) log_warn("%s", warning.c_str());
 
     if (mesh.reoriented_triangles > 0) {
         log_info("              " ANSI_GRAY "flipped " ANSI_RESET ANSI_BOLD "%zu" ANSI_RESET

@@ -19,7 +19,7 @@ GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 
 BIN        := $(BUILD_DIR)/dwrast_rasterizer
 GEN_MODELS := scripts/gen_test_models.py
-ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj)
+ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj textured_torus.obj checker_plane.obj)
 
 MODEL  ?= $(MODELS_DIR)/knot_100k.obj
 FRAMES ?= 200

@@ -7,6 +7,7 @@
 #include "../src/render/mesh.hpp"
 #include "../src/render/renderer.hpp"
 #include "../src/render/shading.hpp"
+#include "test_common.hpp"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -19,39 +20,8 @@
 using dwrast::simd::pixel_rect_t;
 using dwrast::simd::raster_triangle_t;
 
-static int g_checks = 0;
-static int g_failures = 0;
-
-#define CHECK(cond, ...)                                                      \
-    do {                                                                      \
-        ++g_checks;                                                           \
-        if (!(cond)) {                                                        \
-            ++g_failures;                                                     \
-            printf("  FAIL %s:%d: %s\n        ", __FILE__, __LINE__, #cond);  \
-            printf(__VA_ARGS__);                                              \
-            printf("\n");                                                     \
-        }                                                                     \
-    } while (0)
-
-struct buffers_t {
-    dwrast::FB2 *fb;
-    dwrast::DB *db;
-
-    buffers_t(const uint32_t w, const uint32_t h) : fb(dwrast::create_FB2(w, h)), db(dwrast::create_DB(w, h)) {}
-    ~buffers_t() {
-        dwrast::destroy_FB2(fb);
-        dwrast::destroy_DB(db);
-    }
-
-    void clear() {
-        dwrast::clear_buf_FB2(fb, 0);
-        dwrast::clear_DB(db, INFINITY);
-    }
-
-    pixel_rect_t rect() const {
-        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->heigth) - 1};
-    }
-};
+int g_checks = 0;
+int g_failures = 0;
 
 /**
  * @brief fills one flat triangle at depth 0, pixels it draws get counted in hits and the buffers cleared again
@@ -264,13 +234,6 @@ static void test_perspective_interpolation() {
     CHECK(worst < 1e-3, "perspective: worst error %g over %d pixels", worst, checked);
 }
 
-static bool load_obj_text(const char *text, obj_model *model) {
-    FILE *file = fmemopen(const_cast<char *>(text), std::strlen(text), "r");
-    const bool ok = obj_parse_file(file, model);
-    fclose(file);
-    return ok;
-}
-
 static vec3f_t sub3(const vec3f_t a, const vec3f_t b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 
 /**
@@ -298,7 +261,7 @@ static mesh_t build_mesh_from_text(const std::string &text, const char *name) {
     CHECK(load_obj_text(text.c_str(), &model), "%s: parse failed", name);
 
     mesh_t mesh;
-    CHECK(mesh_build(&model, 1.0471976f, &mesh), "%s: build failed", name);
+    CHECK(mesh_build(&model, nullptr, 1.0471976f, &mesh), "%s: build failed", name);
     obj_free(&model);
     return mesh;
 }
@@ -370,7 +333,7 @@ static void test_mesh_smooth_sphere() {
     obj_model model{};
     CHECK(load_obj_text(text.c_str(), &model), "sphere: parse failed");
     mesh_t mesh;
-    CHECK(mesh_build(&model, 1.0471976f, &mesh), "sphere: build failed");
+    CHECK(mesh_build(&model, nullptr, 1.0471976f, &mesh), "sphere: build failed");
     const size_t positions = model.vertex_count;
     obj_free(&model);
 
@@ -433,7 +396,7 @@ static void test_clipping_floor() {
  *        chunks, exact duplicates in other colors much later in the mesh (whoever is drawn first has to win the
  *        depth tie), a floor running behind the camera that needs clipping, and triangles spanning many tiles
  */
-static std::string soup_obj_text(const uint32_t seed) {
+static std::string soup_obj_text(const uint32_t seed, const bool textured = false) {
     constexpr int TRIANGLES = 2500;
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> center(-1.2f, 1.2f);
@@ -460,26 +423,88 @@ static std::string soup_obj_text(const uint32_t seed) {
             }
         }
     }
+
+    // textured: uvs past 0 and 1 so they wrap, three materials taking turns
+    std::uniform_real_distribution<float> uv(-2.0f, 3.0f);
+    const char *materials[3] = {"checker", "gradient", "plain"};
+    if (textured) {
+        for (int i = 0; i < 6 * TRIANGLES; ++i) {
+            snprintf(line, sizeof(line), "vt %f %f\n", uv(rng), uv(rng));
+            text += line;
+        }
+    }
     for (int t = 0; t < 2 * TRIANGLES; ++t) {
-        snprintf(line, sizeof(line), "f %d %d %d\n", 3 * t + 1, 3 * t + 2, 3 * t + 3);
+        if (textured) {
+            snprintf(line, sizeof(line), "usemtl %s\nf %d/%d %d/%d %d/%d\n", materials[t % 3], 3 * t + 1, 3 * t + 1, 3 * t + 2, 3 * t + 2, 3 * t + 3, 3 * t + 3);
+        } else {
+            snprintf(line, sizeof(line), "f %d %d %d\n", 3 * t + 1, 3 * t + 2, 3 * t + 3);
+        }
         text += line;
     }
 
     // floor far past the camera in every direction
     const int base = 6 * TRIANGLES;
     text += "v -60 -1.4 -60 0.8 0.8 0.8\nv 60 -1.4 -60 0.8 0.8 0.8\nv 60 -1.4 60 0.8 0.8 0.8\nv -60 -1.4 60 0.8 0.8 0.8\n";
-    snprintf(line, sizeof(line), "f %d %d %d %d\n", base + 1, base + 4, base + 3, base + 2);
+    if (textured) {
+        text += "vt 0 0\nvt 80 0\nvt 80 80\nvt 0 80\nusemtl floor\n";
+        snprintf(line, sizeof(line), "f %d/%d %d/%d %d/%d %d/%d\n", base + 1, base + 1, base + 4, base + 4, base + 3, base + 3, base + 2, base + 2);
+    } else {
+        snprintf(line, sizeof(line), "f %d %d %d %d\n", base + 1, base + 4, base + 3, base + 2);
+    }
     text += line;
     return text;
 }
 
 /**
+ * @brief the soup with its materials: two textures (one with odd sizes), a plain color and a repeating floor
+ */
+static mesh_t build_textured_soup(const std::string &text) {
+    obj_model model{};
+    CHECK(load_obj_text(text.c_str(), &model), "textured soup: parse failed");
+
+    material_library_t library;
+    library.materials.resize(model.material_name_count);
+    for (size_t i = 0; i < model.material_name_count; ++i) {
+        const std::string name = model.material_names[i];
+        material_t &m = library.materials[i];
+        if (name == "checker") {
+            m.image = 0;
+        } else if (name == "gradient") {
+            m.image = 1;
+            m.diffuse = {1.0f, 0.8f, 0.6f};
+        } else if (name == "floor") {
+            m.image = 0;
+            m.uv_scale = {0.5f, 0.5f};
+            m.uv_offset = {0.25f, 0.0f};
+        } else {
+            m.diffuse = {0.3f, 0.6f, 0.9f};
+        }
+    }
+
+    image_t checker;
+    checker.width = 16;
+    checker.heigth = 16;
+    for (uint32_t i = 0; i < 256; ++i) checker.pixels.push_back(((i / 16 + i % 16) / 2) % 2 ? 0xFFF0E0D0u : 0xFF203040u);
+    image_t gradient;
+    gradient.width = 37;
+    gradient.heigth = 23;
+    for (uint32_t i = 0; i < 37 * 23; ++i) gradient.pixels.push_back(0xFF000000u | (i % 37 * 7) << 16 | (i / 37 * 11) << 8 | (i * 13 & 0xFF));
+    library.images = {checker, gradient};
+
+    mesh_t mesh;
+    CHECK(mesh_build(&model, &library, 1.0471976f, &mesh), "textured soup: build failed");
+    obj_free(&model);
+    return mesh;
+}
+
+/**
  * @brief every thread count has to give the bit for bit same color and depth as one thread
  */
-static void test_threads_match_single() {
-    const mesh_t mesh = build_mesh_from_text(soup_obj_text(7), "soup");
-    CHECK(mesh.triangle_count() > 4000, "soup: only %zu triangles, needs several binning chunks", mesh.triangle_count());
-
+/**
+ * @brief renders mesh with every settings in a few sizes and views, single threaded and with several thread counts
+ * @return how many threaded renders differ from the single threaded one
+ */
+static int compare_threads(const mesh_t &mesh, const char *name, const std::vector<render_settings_t> &settings_list, int *cases) {
     const mat4f_t model = mat4f_identity();
     const color_t background = 0xFF203040;
     // 1100 x 1000 is big enough for 64 px tiles, the others get 32 px ones
@@ -496,7 +521,6 @@ static void test_threads_match_single() {
     std::vector<std::unique_ptr<renderer_t>> threaded;
     for (const unsigned n : thread_counts) threaded.push_back(std::make_unique<renderer_t>(n));
 
-    int cases = 0;
     int mismatched = 0;
     for (const auto &size : sizes) {
         buffers_t expected(size[0], size[1]);
@@ -509,35 +533,51 @@ static void test_threads_match_single() {
             camera.yaw = view.yaw;
             camera.pitch = view.pitch;
 
-            for (int shade = 0; shade < SHADE_MODE_COUNT; ++shade) {
-                for (const bool cull : {false, true}) {
-                    render_settings_t settings;
-                    settings.shade = static_cast<shade_mode_t>(shade);
-                    settings.cull_backfaces = cull;
+            for (const render_settings_t &settings : settings_list) {
+                single.render_mesh(expected.fb, expected.db, &mesh, &model, &camera, &settings, &background);
 
-                    single.render_mesh(expected.fb, expected.db, &mesh, &model, &camera, &settings, &background);
+                for (const auto &renderer : threaded) {
+                    // garbage first, the clear has to reach every pixel
+                    std::fill_n(actual.fb->buffer, pixels, 0xDEADBEEFu);
+                    std::fill_n(actual.db->buffer, pixels, -1.0f);
+                    renderer->render_mesh(actual.fb, actual.db, &mesh, &model, &camera, &settings, &background);
 
-                    for (const auto &renderer : threaded) {
-                        // garbage first, the clear has to reach every pixel
-                        std::fill_n(actual.fb->buffer, pixels, 0xDEADBEEFu);
-                        std::fill_n(actual.db->buffer, pixels, -1.0f);
-                        renderer->render_mesh(actual.fb, actual.db, &mesh, &model, &camera, &settings, &background);
-
-                        ++cases;
-                        const bool same = std::memcmp(expected.fb->buffer, actual.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
-                                          std::memcmp(expected.db->buffer, actual.db->buffer, pixels * sizeof(float)) == 0;
-                        if (!same && mismatched++ < 5) {
-                            printf("    differs: %ux%u, %u threads, view %d, %s, cull %d\n", size[0], size[1], renderer->threads(),
-                                   static_cast<int>(&view - views), shade_mode_name(settings.shade), cull);
-                        }
+                    ++*cases;
+                    const bool same = std::memcmp(expected.fb->buffer, actual.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
+                                      std::memcmp(expected.db->buffer, actual.db->buffer, pixels * sizeof(float)) == 0;
+                    if (!same && mismatched++ < 5) {
+                        printf("    differs: %s, %ux%u, %u threads, view %d, %s, %s, cull %d\n", name, size[0], size[1], renderer->threads(),
+                               static_cast<int>(&view - views), shade_mode_name(settings.shade), texture_filter_name(settings.filter),
+                               settings.cull_backfaces);
                     }
                 }
             }
         }
     }
+    return mismatched;
+}
+
+static void test_threads_match_single() {
+    const mesh_t mesh = build_mesh_from_text(soup_obj_text(7), "soup");
+    CHECK(mesh.triangle_count() > 4000, "soup: only %zu triangles, needs several binning chunks", mesh.triangle_count());
+
+    std::vector<render_settings_t> settings_list;
+    for (int shade = 0; shade < SHADE_MODE_COUNT; ++shade) {
+        for (const bool cull : {false, true}) {
+            render_settings_t settings;
+            settings.shade = static_cast<shade_mode_t>(shade);
+            settings.cull_backfaces = cull;
+            settings_list.push_back(settings);
+        }
+    }
+    int cases = 0;
+    const int mismatched = compare_threads(mesh, "soup", settings_list, &cases);
     CHECK(mismatched == 0, "threads: %d of %d renders differ from the single threaded one", mismatched, cases);
 
     // the soup has to actually show up, else the comparison proves nothing
+    const mat4f_t model = mat4f_identity();
+    const color_t background = 0xFF203040;
+    renderer_t single(1);
     buffers_t buf(200, 150);
     camera_t camera;
     camera.distance = 4.0f;
@@ -546,6 +586,39 @@ static void test_threads_match_single() {
     int drawn = 0;
     for (size_t p = 0; p < 200 * 150; ++p) drawn += buf.fb->buffer[p] != background;
     CHECK(drawn > 200 * 150 / 4, "threads: only %d pixels of the soup drawn", drawn);
+}
+
+/**
+ * @brief the textured policies through the bins: clipped triangles carry the most varyings (normal, uv, color),
+ *        every filter, uniform and per vertex colors
+ */
+static void test_threads_match_single_textured() {
+    const mesh_t mesh = build_textured_soup(soup_obj_text(8, true));
+    CHECK(mesh.textured() && mesh.textures.size() == 3 && !mesh.uniform_color, "textured soup: isnt textured");
+
+    std::vector<render_settings_t> settings_list;
+    for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {
+        for (int filter = 0; filter < FILTER_COUNT; ++filter) {
+            for (const bool cull : {false, true}) {
+                render_settings_t settings;
+                settings.shade = shade;
+                settings.filter = static_cast<texture_filter_t>(filter);
+                settings.cull_backfaces = cull;
+                settings_list.push_back(settings);
+            }
+        }
+    }
+    int cases = 0;
+    const int mismatched = compare_threads(mesh, "textured soup", settings_list, &cases);
+    CHECK(mismatched == 0, "threads: %d of %d textured renders differ from the single threaded one", mismatched, cases);
+
+    // a white mesh has uniform colors and takes the other policies
+    mesh_t white = mesh;
+    std::fill(white.colors.begin(), white.colors.end(), vec3f_t{1.0f, 1.0f, 1.0f});
+    white.uniform_color = true;
+    cases = 0;
+    const int white_mismatched = compare_threads(white, "white textured soup", settings_list, &cases);
+    CHECK(white_mismatched == 0, "threads: %d of %d uniform textured renders differ from the single threaded one", white_mismatched, cases);
 }
 
 int main() {
@@ -573,6 +646,9 @@ int main() {
     test_mesh_smooth_sphere();
     test_clipping_floor();
     test_threads_match_single();
+    test_threads_match_single_textured();
+    run_image_tests();
+    run_texture_tests();
 
     printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -9,11 +9,16 @@ The model is picked by the file name:
     cube.obj        8 vertexes, negative indexes, v//vn, CRLF line endings
     knot_100k.obj   ~100k triangles, (2,3) torus knot, lots of self overlap
     knot_400k.obj   ~400k triangles, same knot but denser
+    textured_torus.obj  torus with 3 materials: a png texture, an rle tga texture and a plain color,
+                        writes textured_torus.mtl, checker.png and bricks.tga next to it
+    checker_plane.obj   big plane with a repeating checker texture, shows what mip mapping is for
 """
 
 import math
 import os
+import struct
 import sys
+import zlib
 
 
 def torus(f, R=1.0, r=0.4, N=48, M=24):
@@ -95,11 +100,137 @@ def knot(f, N, M, p=2, q=3, r=0.35):
             f.write(f"f {a} {b} {c} {d}\n")
 
 
+# ---- textures, written without any image library ----
+
+def write_png(path, width, height, pixel):
+    """pixel(x, y) -> (r, g, b), 8 bit rgb, every row with filter type 1 (sub)"""
+    raw = bytearray()
+    for y in range(height):
+        raw.append(1)
+        prev = (0, 0, 0)
+        for x in range(width):
+            p = pixel(x, y)
+            raw.extend((p[k] - prev[k]) & 255 for k in range(3))
+            prev = p
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+        f.write(chunk(b"IDAT", zlib.compress(bytes(raw), 9)))
+        f.write(chunk(b"IEND", b""))
+
+
+def write_tga_rle(path, width, height, pixel):
+    """pixel(x, y) -> (r, g, b), run length encoded 24 bit, bottom row first like most tga files"""
+    pixels = [bytes((pixel(x, y)[2], pixel(x, y)[1], pixel(x, y)[0])) for y in range(height - 1, -1, -1) for x in range(width)]
+    out = bytearray(struct.pack("<BBBHHBHHHHBB", 0, 0, 10, 0, 0, 0, 0, 0, width, height, 24, 0))
+    i = 0
+    while i < len(pixels):
+        run = 1
+        while i + run < len(pixels) and run < 128 and pixels[i + run] == pixels[i]:
+            run += 1
+        if run > 1:
+            out.append(0x80 | (run - 1))
+            out += pixels[i]
+        else:
+            # raw packet up to the next repeat
+            while i + run < len(pixels) and run < 128 and pixels[i + run] != pixels[i + run - 1]:
+                run += 1
+            if i + run < len(pixels) and run > 1 and pixels[i + run] == pixels[i + run - 1]:
+                run -= 1
+            out.append(run - 1)
+            for p in pixels[i:i + run]:
+                out += p
+        i += run
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+def checker_pixel(x, y, size=256, squares=8):
+    """light and dark squares, tinted across the image so you can see which way it is mapped, with grid lines"""
+    cell = size // squares
+    light = ((x // cell) + (y // cell)) % 2 == 0
+    base = 235 if light else 70
+    if x % cell == 0 or y % cell == 0:
+        base = 25
+    tint = (0.55 + 0.45 * x / size, 0.55 + 0.45 * (size - y) / size, 0.95)
+    return tuple(int(base * t) for t in tint)
+
+
+def brick_pixel(x, y):
+    """128 x 64: 4 rows of bricks, every other row shifted by half a brick, grey mortar"""
+    row = y // 16
+    shifted = x + (16 if row % 2 else 0)
+    if y % 16 < 2 or shifted % 32 < 2:
+        return (150, 145, 140)
+    noise = ((shifted // 32) * 37 + row * 59 + (x * 7 + y * 13) % 11) % 23
+    return (160 + noise * 2, 60 + noise, 45 + noise // 2)
+
+
+def textured_torus(f, R=1.0, r=0.4, N=64, M=32):
+    directory = os.path.dirname(f.name)
+    write_png(os.path.join(directory, "checker.png"), 256, 256, checker_pixel)
+    write_tga_rle(os.path.join(directory, "bricks.tga"), 128, 64, brick_pixel)
+    with open(os.path.join(directory, "textured_torus.mtl"), "w") as m:
+        m.write("# made by gen_test_models.py\n")
+        m.write("newmtl checker\nKd 1 1 1\nmap_Kd checker.png\n\n")
+        m.write("newmtl bricks\nKd 1 0.9 0.85\nmap_Kd -s 1 1 1 bricks.tga\n\n")
+        m.write("newmtl plain\nKd 0.2 0.45 0.9\n")
+
+    f.write("# textured torus\nmtllib textured_torus.mtl\no torus\n")
+    for i in range(N):
+        for j in range(M):
+            u, v = 2 * math.pi * i / N, 2 * math.pi * j / M
+            x = (R + r * math.cos(v)) * math.cos(u)
+            y = r * math.sin(v)
+            z = (R + r * math.cos(v)) * math.sin(u)
+            f.write(f"v {x:.5f} {y:.5f} {z:.5f}\n")
+            f.write(f"vn {math.cos(v) * math.cos(u):.4f} {math.sin(v):.4f} {math.cos(v) * math.sin(u):.4f}\n")
+    # one more row and column of uvs than vertexes, so the seam goes from u = 1 back to u = 0 cleanly
+    for i in range(N + 1):
+        for j in range(M + 1):
+            f.write(f"vt {6 * i / N:.5f} {2 * j / M:.5f}\n")
+
+    current = None
+    for i in range(N):
+        for j in range(M):
+            material = "checker" if i < N // 2 else ("bricks" if j < M // 2 else "plain")
+            if material != current:
+                f.write(f"usemtl {material}\n")
+                current = material
+            corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            refs = []
+            for ci, cj in corners:
+                vertex = (ci % N) * M + (cj % M) + 1
+                uv = ci * (M + 1) + cj + 1
+                refs.append(f"{vertex}/{uv}/{vertex}")
+            f.write("f " + " ".join(refs) + "\n")
+
+
+def checker_plane(f, size=20.0, repeats=12):
+    directory = os.path.dirname(f.name)
+    write_png(os.path.join(directory, "checker.png"), 256, 256, checker_pixel)
+    with open(os.path.join(directory, "checker_plane.mtl"), "w") as m:
+        m.write("newmtl floor\nKd 1 1 1\nmap_Kd checker.png\n")
+
+    h = size / 2
+    f.write("# checker plane\nmtllib checker_plane.mtl\nusemtl floor\n")
+    f.write(f"v {-h} 0 {-h}\nv {h} 0 {-h}\nv {h} 0 {h}\nv {-h} 0 {h}\n")
+    f.write(f"vt 0 0\nvt {repeats} 0\nvt {repeats} {repeats}\nvt 0 {repeats}\n")
+    f.write("vn 0 1 0\n")
+    f.write("f 1/1/1 4/4/1 3/3/1 2/2/1\n")
+
+
 MODELS = {
     "torus.obj": torus,
     "cube.obj": cube,
     "knot_100k.obj": lambda f: knot(f, 800, 64),
     "knot_400k.obj": lambda f: knot(f, 1600, 128),
+    "textured_torus.obj": textured_torus,
+    "checker_plane.obj": checker_plane,
 }
 
 

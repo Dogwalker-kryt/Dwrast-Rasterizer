@@ -21,9 +21,17 @@ const char *shade_mode_name(shade_mode_t mode);
  */
 bool shade_mode_parse(const char *name, shade_mode_t *mode);
 
+const char *texture_filter_name(texture_filter_t filter);
+
+/**
+ * @return false if name isnt one of "nearest", "bilinear", "trilinear"
+ */
+bool texture_filter_parse(const char *name, texture_filter_t *filter);
+
 struct render_settings_t {
     shade_mode_t shade = SHADE_SMOOTH;
     bool cull_backfaces = false; // only correct for closed models, open ones get holes where you see their back
+    texture_filter_t filter = FILTER_TRILINEAR;
 };
 
 /**

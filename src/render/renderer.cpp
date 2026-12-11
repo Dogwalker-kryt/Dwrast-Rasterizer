@@ -29,6 +29,25 @@ bool shade_mode_parse(const char *name, shade_mode_t *mode) {
     return false;
 }
 
+const char *texture_filter_name(const texture_filter_t filter) {
+    switch (filter) {
+        case FILTER_NEAREST: return "nearest";
+        case FILTER_BILINEAR: return "bilinear";
+        case FILTER_TRILINEAR: return "trilinear";
+        default: return "?";
+    }
+}
+
+bool texture_filter_parse(const char *name, texture_filter_t *filter) {
+    for (int i = 0; i < FILTER_COUNT; ++i) {
+        if (std::strcmp(name, texture_filter_name(static_cast<texture_filter_t>(i))) == 0) {
+            *filter = static_cast<texture_filter_t>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 /**
@@ -203,6 +222,98 @@ struct smooth_policy_t {
     }
 
     __always_inline const phong_shader_t<VertexColor> &shader(const frame_t &, size_t, float) const { return phong; }
+};
+
+/**
+ * @brief texture times color, lit once per triangle like flat_policy_t
+ */
+template <bool VertexColor>
+struct textured_flat_policy_t {
+    using shader_t = textured_shader_t<false, VertexColor>;
+    static constexpr int N = shader_t::VARYINGS;
+    texture_filter_t filter;
+    __m256 base_r, base_g, base_b; // uniform color / 255
+
+    __always_inline void load(const frame_t &frame, const uint32_t vertex, const float, float *out) const {
+        const vec2f_t uv = frame.mesh->uvs[vertex];
+        out[0] = uv.x;
+        out[1] = uv.y;
+        if constexpr (VertexColor) {
+            const vec3f_t c = frame.mesh->colors[vertex];
+            out[2] = c.x;
+            out[3] = c.y;
+            out[4] = c.z;
+        }
+    }
+
+    __always_inline void copy(const float *var, const float, float *out) const {
+        for (int i = 0; i < N; ++i) out[i] = var[i];
+    }
+
+    __always_inline shader_t shader(const frame_t &frame, const size_t triangle, const float facing) const {
+        const vec3f_t n = mat3f_mul_vec3f(frame.normal_matrix, frame.mesh->face_normals[triangle]);
+        float intensity, highlight;
+        light_terms_scalar(frame.light, {n.x * facing, n.y * facing, n.z * facing}, &intensity, &highlight);
+
+        shader_t s;
+        s.texture = &frame.mesh->textures[frame.mesh->triangle_textures[triangle]];
+        s.light = nullptr;
+        s.intensity = _mm256_set1_ps(intensity);
+        s.highlight = _mm256_set1_ps(highlight);
+        s.base_r = base_r;
+        s.base_g = base_g;
+        s.base_b = base_b;
+        s.filter = filter;
+        return s;
+    }
+};
+
+/**
+ * @brief texture times color, lit per pixel like smooth_policy_t
+ */
+template <bool VertexColor>
+struct textured_smooth_policy_t {
+    using shader_t = textured_shader_t<true, VertexColor>;
+    static constexpr int N = shader_t::VARYINGS;
+    texture_filter_t filter;
+    __m256 base_r, base_g, base_b;
+    const light8_t *light;
+
+    __always_inline void load(const frame_t &frame, const uint32_t vertex, const float facing, float *out) const {
+        const vec3f_t n = frame.scratch->normals[vertex];
+        const vec2f_t uv = frame.mesh->uvs[vertex];
+        out[0] = n.x * facing;
+        out[1] = n.y * facing;
+        out[2] = n.z * facing;
+        out[3] = uv.x;
+        out[4] = uv.y;
+        if constexpr (VertexColor) {
+            const vec3f_t c = frame.mesh->colors[vertex];
+            out[5] = c.x;
+            out[6] = c.y;
+            out[7] = c.z;
+        }
+    }
+
+    __always_inline void copy(const float *var, const float facing, float *out) const {
+        out[0] = var[0] * facing;
+        out[1] = var[1] * facing;
+        out[2] = var[2] * facing;
+        for (int i = 3; i < N; ++i) out[i] = var[i];
+    }
+
+    __always_inline shader_t shader(const frame_t &frame, const size_t triangle, float) const {
+        shader_t s;
+        s.texture = &frame.mesh->textures[frame.mesh->triangle_textures[triangle]];
+        s.light = light;
+        s.intensity = _mm256_setzero_ps();
+        s.highlight = _mm256_setzero_ps();
+        s.base_r = base_r;
+        s.base_g = base_g;
+        s.base_b = base_b;
+        s.filter = filter;
+        return s;
+    }
 };
 
 struct normals_policy_t {
@@ -438,7 +549,7 @@ constexpr int32_t TILE_SHIFT_BIG = 6;
 constexpr size_t MIN_BIG_TILES = 256;
 
 // most varyings a policy can have, clipped triangles store them in the bins
-constexpr int MAX_VARYINGS = 6;
+constexpr int MAX_VARYINGS = 8;
 
 // bin entries are triangle indexes, or with this bit set an index into bin_chunk_t::clipped
 constexpr uint32_t CLIPPED_BIT = 1u << 31;
@@ -708,13 +819,33 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
         });
     };
 
+    const light8_t light8(frame.light);
+    // textures come out of the sampler from 0 to 255, the base color takes the / 255
+    const __m256 base_r = _mm256_set1_ps(mesh->uniform_rgb.x / 255.0f);
+    const __m256 base_g = _mm256_set1_ps(mesh->uniform_rgb.y / 255.0f);
+    const __m256 base_b = _mm256_set1_ps(mesh->uniform_rgb.z / 255.0f);
+    const bool textured = mesh->textured();
+    const texture_filter_t filter = settings->filter;
+
     switch (settings->shade) {
         case SHADE_FLAT:
-            draw(flat_policy_t{});
+            if (!textured) {
+                draw(flat_policy_t{});
+            } else if (mesh->uniform_color) {
+                draw(textured_flat_policy_t<false>{filter, base_r, base_g, base_b});
+            } else {
+                draw(textured_flat_policy_t<true>{filter, base_r, base_g, base_b});
+            }
             break;
 
         case SHADE_SMOOTH:
-            if (mesh->uniform_color) {
+            if (textured) {
+                if (mesh->uniform_color) {
+                    draw(textured_smooth_policy_t<false>{filter, base_r, base_g, base_b, &light8});
+                } else {
+                    draw(textured_smooth_policy_t<true>{filter, base_r, base_g, base_b, &light8});
+                }
+            } else if (mesh->uniform_color) {
                 draw(smooth_policy_t<false>{phong_shader_t<false>(frame.light, mesh->uniform_rgb)});
             } else {
                 draw(smooth_policy_t<true>{phong_shader_t<true>(frame.light, mesh->uniform_rgb)});

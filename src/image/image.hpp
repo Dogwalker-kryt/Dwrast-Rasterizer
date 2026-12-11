@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+/**
+ * @brief decoded image, rows from the top, packed ARGB like the framebuffer
+ */
+struct image_t {
+    uint32_t width = 0;
+    uint32_t heigth = 0;
+    std::vector<uint32_t> pixels;
+};
+
+// a broken or hostile file must not make the decoders allocate gigabytes
+constexpr uint32_t IMAGE_MAX_SIDE = 16384;
+constexpr uint64_t IMAGE_MAX_PIXELS = uint64_t{1} << 26; // 8192 x 8192
+
+/**
+ * @brief png: every color type and bit depth, interlaced or not. 16 bit samples get rounded to 8 bits,
+ *        gamma and color profiles are ignored
+ */
+bool png_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
+
+/**
+ * @brief tga: true color (16, 24, 32 bit), gray and color mapped, raw or run length encoded, either origin
+ */
+bool tga_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
+
+/**
+ * @brief netpbm gray and color, binary and ascii: P2, P3, P5, P6, any maxval
+ */
+bool pnm_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
+
+/**
+ * @brief baseline and progressive jpeg, gray and ycbcr, any chroma subsampling
+ */
+bool jpeg_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
+
+/**
+ * @brief picks the decoder from the first bytes, tga has no signature and is the fallback when name ends in .tga
+ * @param name only used to recognize tga, can be null
+ */
+bool image_decode(const uint8_t *data, size_t size, const char *name, image_t *out, std::string *error);
+
+/**
+ * @brief reads the whole file and decodes it
+ */
+bool image_load(const char *path, image_t *out, std::string *error);
