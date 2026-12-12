@@ -10,13 +10,20 @@ PNGs are encoded with python's zlib, an independent deflate implementation, with
 strategy (stored, fixed huffman, dynamic huffman, rle, huffman only), all row filters, adam7 interlacing,
 every color type and bit depth and transparency.
 
+JPEGs are encoded and decoded with the system's libjpeg-turbo through scripts/jpeg_fixture_tool.c, which this
+script compiles (needs a C compiler and the libjpeg-turbo headers, e.g. libjpeg-turbo8-dev). The expected pixels
+are libjpeg-turbo's, the decoder has to match them exactly.
+
 usage: python3 scripts/gen_image_fixtures.py [out_dir]
 """
 
 import io
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "tests", "data", "images")
@@ -368,11 +375,116 @@ def pnm_fixtures():
     save("gray_ascii.pgm", text.encode(), W, H, [argb(255, v8(s(x, y)), v8(s(x, y)), v8(s(x, y))) for y in range(H) for x in range(W)])
 
 
+# ---- jpeg ----
+
+def build_jpeg_tool(work):
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jpeg_fixture_tool.c")
+    tool = os.path.join(work, "jpeg_fixture_tool")
+    cc = os.environ.get("CC", "cc")
+    result = subprocess.run([cc, "-O2", "-o", tool, source, "-ljpeg"], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit("could not compile jpeg_fixture_tool.c, the jpeg fixtures need a C compiler and the libjpeg-turbo "
+                 "headers (libjpeg-turbo8-dev on ubuntu):\n" + result.stderr)
+    return tool
+
+
+def muldiv255(a, b):
+    t = a * b + 128
+    return ((t >> 8) + t) >> 8
+
+
+def jpeg_fixtures():
+    work = tempfile.mkdtemp(prefix="dwrast_jpeg_")
+    try:
+        tool = build_jpeg_tool(work)
+
+        def make(name, width, height, components, pixel, *options):
+            name = "jpeg_" + name  # the .argb files must not clash with those of the other formats
+            raw_in = os.path.join(work, "in.raw")
+            jpg = os.path.join(work, "out.jpg")
+            raw_out = os.path.join(work, "out.raw")
+            with open(raw_in, "wb") as f:
+                f.write(bytes(v for y in range(height) for x in range(width) for v in pixel(x, y)))
+            subprocess.run([tool, "encode", raw_in, str(width), str(height), str(components), jpg] + list(options), check=True)
+            subprocess.run([tool, "decode", jpg, raw_out], check=True)
+            with open(jpg, "rb") as f:
+                data = f.read()
+            with open(raw_out, "rb") as f:
+                decoded = f.read()
+            w, h, n = struct.unpack("<III", decoded[:12])
+            assert (w, h) == (width, height), name
+            samples = decoded[12:]
+            expected = []
+            for i in range(w * h):
+                s = samples[i * n:(i + 1) * n]
+                if n == 1:
+                    expected.append(argb(255, s[0], s[0], s[0]))
+                elif n == 3:
+                    expected.append(argb(255, s[0], s[1], s[2]))
+                else:
+                    # every 4 component jpeg counts as inverted (adobe) cmyk, pillow's formula
+                    k = s[3]
+                    expected.append(argb(255, *[k - muldiv255(255 - c, k) for c in s[:3]]))
+            save(name, data, width, height, expected)
+
+        W, H = 23, 19
+
+        # smooth gradients with some edges, so every coefficient band has something to code
+        def rgb(x, y):
+            edge = 90 if (x // 7 + y // 5) % 2 else 0
+            return ((x * 11 + edge) & 255, (y * 13 + x * 3) & 255, (200 - x * 5 - y * 4 + edge // 2) & 255)
+
+        def gray(x, y):
+            return ((x * 9 + y * 7 + (60 if (x + y) % 9 < 3 else 0)) & 255,)
+
+        def cmyk(x, y):
+            return ((x * 11) & 255, (y * 13) & 255, (x * 5 + y * 6) & 255, (255 - x * 4 - y * 3) & 255)
+
+        # chroma subsampling, sampling factors of y, cb, cr
+        for tag, sampling in (("444", "1x1,1x1,1x1"), ("422", "2x1,1x1,1x1"), ("420", "2x2,1x1,1x1"),
+                              ("440", "1x2,1x1,1x1"), ("411", "4x1,1x1,1x1"), ("3x1", "3x1,1x1,1x1"),
+                              ("1x4", "1x4,1x1,1x1"), ("mixed", "2x2,1x2,2x1")):
+            make("sub%s.jpg" % tag, W, H, 3, rgb, "sampling=" + sampling)
+
+        make("q100.jpg", W, H, 3, rgb, "quality=100")
+        make("q5.jpg", W, H, 3, rgb, "quality=5")
+        make("q16.jpg", W, H, 3, rgb, "q16=1")
+        make("optimized.jpg", W, H, 3, rgb, "optimize=1")
+        make("restart1.jpg", W, H, 3, rgb, "restart=1")
+        make("restart_rows.jpg", W, H, 3, rgb, "restart_rows=1", "sampling=1x1,1x1,1x1")
+        make("nomarker.jpg", W, H, 3, rgb, "jfif=0")
+        make("one_table.jpg", W, H, 3, rgb, "tables=0,0,0", "ids=0,1,2")
+        make("rgb.jpg", W, H, 3, rgb, "space=rgb")
+        make("rgb_ids.jpg", W, H, 3, rgb, "space=rgb", "adobe=0", "ids=82,71,66")
+        make("gray.jpg", W, H, 1, gray)
+        make("gray_progressive.jpg", W, H, 1, gray, "progressive=1")
+        make("cmyk.jpg", W, H, 4, cmyk, "space=cmyk")
+        make("ycck.jpg", W, H, 4, cmyk, "space=ycck", "sampling=2x2,1x1,1x1,2x2")
+        make("progressive.jpg", W, H, 3, rgb, "progressive=1")
+        make("progressive_444_restart.jpg", W, H, 3, rgb, "progressive=1", "sampling=1x1,1x1,1x1", "restart=2")
+        make("progressive_cmyk.jpg", W, H, 4, cmyk, "space=cmyk", "progressive=1")
+        # one sequential scan per component, then y split into two sequential scans that refine nothing
+        make("multiscan.jpg", W, H, 3, rgb, "scans=0:0-63:0:0;1:0-63:0:0;2:0-63:0:0")
+        make("multiscan_pair.jpg", W, H, 3, rgb, "sampling=2x1,1x1,1x1", "scans=0:0-63:0:0;1,2:0-63:0:0")
+        # progressive with deeper successive approximation than libjpeg's standard script
+        make("progressive_refine.jpg", W, H, 3, rgb, "scans=0,1,2:0-0:0:2;0:1-9:0:3;0:10-63:0:2;1:1-63:0:1;"
+             "0,1,2:0-0:2:1;2:1-63:0:1;0:1-9:3:2;0:1-9:2:1;0:10-63:2:1;1:1-63:1:0;0,1,2:0-0:1:0;0:1-9:1:0;"
+             "0:10-63:1:0;2:1-63:1:0")
+
+        BW, BH = 100, 75
+        def big(x, y):
+            return ((x * 5 + y) & 255, (y * 3 + (x * x) // 40) & 255, ((x ^ y) * 2) & 255)
+        make("big_progressive.jpg", BW, BH, 3, big, "progressive=1", "quality=85")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     png_fixtures()
     tga_fixtures()
     pnm_fixtures()
+    jpeg_fixtures()
     with open(os.path.join(OUT, "manifest.txt"), "w") as f:
         f.write("\n".join(manifest) + "\n")
     print("wrote %d fixtures to %s" % (len(manifest), os.path.normpath(OUT)))

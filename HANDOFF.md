@@ -10,9 +10,9 @@ Delete this file once it is no longer useful.
 - The commit after it: JPEG decoder in `src/image/jpeg.cpp` (Huffman baseline, extended and progressive;
   gray, YCbCr, RGB, CMYK, YCCK; any whole-number subsampling; restart markers).
 
-## How the JPEG decoder was checked (not yet in the repo tests)
+## How the JPEG decoder was checked
 
-Compared against the system libjpeg-turbo 2.1.5 (what Pillow uses), all in a scratch directory:
+Compared against the system libjpeg-turbo 2.1.5 (what Pillow uses), in a scratch directory:
 
 - 576 files written by Pillow and ImageMagick (quality, subsampling 4:4:4/4:2:2/4:2:0/4:4:0/4:1:1/3x1/1x4,
   progressive, restart intervals, 16-bit quantization tables, gray, CMYK, YCCK, RGB): all bit-identical.
@@ -26,18 +26,19 @@ Deliberate differences from libjpeg: no block smoothing for progressive files th
 coefficients; data cut off by the end of the file inside a scan is an error (Pillow also refuses);
 every 4-component file is treated as inverted (Adobe) CMYK, like Pillow, Chromium and Firefox.
 
+Now also in the repo tests:
+
+- 29 `jpeg_*.jpg` fixtures from `scripts/gen_image_fixtures.py` (it compiles `jpeg_fixture_tool.c`, needs
+  `libjpeg-turbo8-dev`), reference pixels from libjpeg-turbo, tolerance 0. All 97 fixtures pass.
+- Six JPEGs in `test_corrupt_files`, and `test_jpeg_rejects` with byte-patched files (SOF9, SOF3, SOF5,
+  12 bit, 2 components, height/width 0, fractional subsampling, sampling factor 5, 14 blocks per MCU,
+  over-subscribed Huffman table, bad table class, no SOI, cut off before the scan).
+- 994 checks pass, also under `make asan` (ASan/UBSan).
+
 ## Still to do for JPEG
 
-1. Repo fixtures: extend `scripts/gen_image_fixtures.py` to compile `scripts/jpeg_fixture_tool.c`
-   (`cc jpeg_fixture_tool.c -ljpeg`, needs libjpeg-turbo headers), encode a set of small JPEGs with it
-   (the variants above, ~23x19 px, plus a 100x75 progressive one), decode them with the same tool for the
-   `.argb` reference (4 components: rgb = k - muldiv255(255 - c, k), Pillow's formula), tolerance 0.
-2. Add a few JPEG names to `test_corrupt_files` in `tests/test_image.cpp`, and byte-patched failure
-   tests (SOF9 arithmetic, SOF3 lossless, 12-bit precision, 2 components, fractional subsampling,
-   height 0, over-subscribed Huffman table, more than 10 blocks per MCU).
-3. Run `make asan` and the tests under it; README test paragraph and fixture count.
-4. Optional: speed. A 12 MP baseline file takes ~190 ms (libjpeg-turbo with SIMD ~50 ms). Candidates:
-   AVX2 IDCT in 32-bit lanes, combined run/size/value Huffman lookup for AC codes.
+- Optional: speed. A 12 MP baseline file takes ~190 ms (libjpeg-turbo with SIMD ~50 ms). Candidates:
+  AVX2 IDCT in 32-bit lanes, combined run/size/value Huffman lookup for AC codes.
 
 ## Other open items
 
