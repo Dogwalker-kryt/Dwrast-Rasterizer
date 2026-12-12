@@ -14,7 +14,7 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
-- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped) and PNM (P2, P3, P5, P6)
+- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any chroma subsampling, CMYK; pixels identical to libjpeg-turbo)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
@@ -24,7 +24,7 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 
 ## Current limitations
 
-JPEG textures are not supported yet (convert them to PNG). Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
+JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
 
 ## Build requirements
 
@@ -178,7 +178,7 @@ src/
 ├── main.cpp                        # CLI parsing and application startup
 ├── gtkui/                          # GTK4 window, input handling and real-time loop
 ├── obj_parser/                     # Wavefront OBJ loader
-├── image/                          # PNG, TGA and PNM decoders, inflate
+├── image/                          # PNG, JPEG, TGA and PNM decoders, inflate
 ├── render/
 │   ├── mesh.*                      # OBJ -> render mesh: triangulation, normals, winding, materials, dedupe
 │   ├── material.*                  # MTL parsing, finding and loading the textures
@@ -199,7 +199,7 @@ src/
 
 ## Development direction
 
-Possible next steps: JPEG textures, normal maps and transparency, several lights, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
+Possible next steps: normal maps and transparency, several lights, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
 
 ## Contributing
 

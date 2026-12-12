@@ -35,7 +35,9 @@ bool tga_decode(const uint8_t *data, size_t size, image_t *out, std::string *err
 bool pnm_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
 
 /**
- * @brief baseline and progressive jpeg, gray and ycbcr, any chroma subsampling
+ * @brief huffman coded baseline, extended and progressive jpeg: gray, ycbcr, rgb, cmyk and ycck, any whole
+ *        number chroma subsampling. pixels come out like libjpeg-turbo's defaults (islow idct, fancy upsampling)
+ *        give them; not supported: arithmetic coding, lossless, hierarchical, 12 bit
  */
 bool jpeg_decode(const uint8_t *data, size_t size, image_t *out, std::string *error);
 
