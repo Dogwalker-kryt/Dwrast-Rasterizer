@@ -160,14 +160,15 @@ make test
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
 
-For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 68 generated files covering every PNG color type, bit depth, filter and compression mode, plus truncated and randomly corrupted files that have to fail cleanly. `scripts/gen_image_fixtures.py` regenerates them.
+For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`).
 
 ## Project layout
 
 ```text
 scripts/
 ├── gen_test_models.py              # Generates the test OBJ models
-└── gen_image_fixtures.py           # Generates the image decoder test files
+├── gen_image_fixtures.py           # Generates the image decoder test files
+└── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
 tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
 ├── test_image.cpp                  # Image decoder tests

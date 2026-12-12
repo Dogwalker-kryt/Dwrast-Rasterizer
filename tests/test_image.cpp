@@ -73,7 +73,7 @@ static void test_fixtures() {
         }
         CHECK(worst <= tolerance, "%s: pixel (%zu, %zu) is off by %d", name.c_str(), worst_at % width, worst_at / width, worst);
     }
-    CHECK(files >= 60, "images: only %d fixtures in the manifest", files);
+    CHECK(files >= 90, "images: only %d fixtures in the manifest", files);
 }
 
 /**
@@ -82,7 +82,9 @@ static void test_fixtures() {
  */
 static void test_corrupt_files() {
     const char *names[] = {"rgb8_dynamic_n.png", "rgb8_fixed_i.png", "palette4_i.png", "rgba16_i.png", "big_rgb.png",
-                           "rgb24_rle_bottom.tga", "rgba32_rle.tga", "mapped8.tga", "color_ascii.ppm", "color16.ppm"};
+                           "rgb24_rle_bottom.tga", "rgba32_rle.tga", "mapped8.tga", "color_ascii.ppm", "color16.ppm",
+                           "jpeg_sub420.jpg", "jpeg_restart1.jpg", "jpeg_progressive.jpg", "jpeg_progressive_refine.jpg",
+                           "jpeg_ycck.jpg", "jpeg_submixed.jpg"};
     std::mt19937 rng(12345);
     int decoded = 0;
     int failed = 0;
@@ -123,6 +125,109 @@ static void test_corrupt_files() {
 
     CHECK(inconsistent == 0, "corrupt: %d decodes gave an inconsistent image or failed without a reason", inconsistent);
     CHECK(failed > 500, "corrupt: only %d of %d broken files were rejected, the checks are too loose", failed, failed + decoded);
+}
+
+/**
+ * @brief offset of the body of the first segment with this marker before the scan data, 0 if there is none
+ */
+static size_t jpeg_segment(const std::vector<uint8_t> &data, const uint8_t marker) {
+    size_t at = 2;
+    while (at + 4 <= data.size() && data[at] == 0xFF) {
+        if (data[at + 1] == marker) return at + 4;
+        if (data[at + 1] == 0xDA) break;
+        at += 2 + (static_cast<size_t>(data[at + 2]) << 8 | data[at + 3]);
+    }
+    return 0;
+}
+
+/**
+ * @brief well formed jpegs with one thing changed the decoder does not support or that is invalid: each has
+ *        to fail, with the right reason
+ */
+static void test_jpeg_rejects() {
+    const std::vector<uint8_t> baseline = read_file(fixture_dir() + "jpeg_sub420.jpg");
+    const std::vector<uint8_t> full = read_file(fixture_dir() + "jpeg_sub444.jpg");
+    const size_t frame = jpeg_segment(baseline, 0xC0);
+    const size_t full_frame = jpeg_segment(full, 0xC0);
+    const size_t huffman = jpeg_segment(baseline, 0xC4);
+    CHECK(frame && full_frame && huffman, "jpeg rejects: the fixtures have no baseline frame or huffman table");
+    if (!frame || !full_frame || !huffman) return;
+
+    image_t image;
+    std::string error;
+    CHECK(image_decode(baseline.data(), baseline.size(), "unpatched.jpg", &image, &error), "jpeg rejects: unpatched: %s", error.c_str());
+
+    const auto rejects = [&](const char *what, const std::vector<uint8_t> &bytes, const char *reason) {
+        error.clear();
+        const bool decoded = image_decode(bytes.data(), bytes.size(), what, &image, &error);
+        CHECK(!decoded, "jpeg rejects: %s decoded", what);
+        CHECK(error.find(reason) != std::string::npos, "jpeg rejects: %s failed with \"%s\", expected \"%s\"", what, error.c_str(), reason);
+    };
+
+    std::vector<uint8_t> b = baseline;
+    b[frame - 3] = 0xC9;
+    rejects("SOF9", b, "arithmetic coded jpeg is not supported");
+
+    b = baseline;
+    b[frame - 3] = 0xC3;
+    rejects("SOF3", b, "lossless jpeg is not supported");
+
+    b = baseline;
+    b[frame - 3] = 0xC5;
+    rejects("SOF5", b, "hierarchical jpeg is not supported");
+
+    b = baseline;
+    b[frame] = 12;
+    rejects("12 bit precision", b, "only 8 bit jpeg is supported");
+
+    b = baseline;
+    b[frame + 5] = 2;
+    rejects("2 components", b, "jpeg needs 1, 3 or 4 color components");
+
+    b = baseline;
+    b[frame + 1] = b[frame + 2] = 0;
+    rejects("height 0", b, "height in a DNL marker");
+
+    b = baseline;
+    b[frame + 3] = b[frame + 4] = 0;
+    rejects("width 0", b, "jpeg image has no pixels");
+
+    b = baseline; // y 2x2, cb 3x1: 2 is not a multiple of 3
+    b[frame + 6 + 3 + 1] = 0x31;
+    rejects("fractional subsampling", b, "fractional chroma subsampling");
+
+    b = baseline;
+    b[frame + 6 + 1] = 0x55;
+    rejects("sampling factor 5", b, "bad jpeg frame header");
+
+    b = full; // y 4x3 and two 1x1 chroma components make 14 blocks per mcu, at most 10 are allowed
+    b[full_frame + 6 + 1] = 0x43;
+    rejects("14 blocks per mcu", b, "bad jpeg scan header");
+
+    b = baseline; // the first table gets 3 codes of length 1, the counts still add up to the same total
+    uint8_t *counts = &b[huffman + 1];
+    for (int moved = 0, length = 15; moved < 3 - counts[0] && length > 0; --length) {
+        const int take = std::min<int>(counts[length], 3 - counts[0] - moved);
+        counts[length] = static_cast<uint8_t>(counts[length] - take);
+        moved += take;
+        if (moved == 3 - counts[0]) {
+            counts[0] = 3;
+            break;
+        }
+    }
+    CHECK(counts[0] == 3, "jpeg rejects: could not build an over-subscribed huffman table");
+    rejects("over-subscribed huffman table", b, "bad jpeg huffman table");
+
+    b = baseline;
+    b[huffman] = 0x24;
+    rejects("huffman table class 2", b, "bad jpeg huffman table");
+
+    b = baseline;
+    b.erase(b.begin(), b.begin() + 2);
+    rejects("no SOI", b, "unknown image format");
+
+    b = std::vector<uint8_t>(baseline.begin(), baseline.begin() + static_cast<long>(huffman));
+    rejects("cut off before the scan", b, "jpeg");
 }
 
 /**
@@ -169,5 +274,6 @@ static void test_zlib_edge_cases() {
 void run_image_tests() {
     test_fixtures();
     test_corrupt_files();
+    test_jpeg_rejects();
     test_zlib_edge_cases();
 }
