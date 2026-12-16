@@ -14,7 +14,7 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
-- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any chroma subsampling, CMYK; pixels identical to libjpeg-turbo)
+- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any whole-number chroma subsampling, CMYK; pixels identical to libjpeg-turbo; AVX2 inverse DCT and color conversion, a 12 MP photo takes about 70 ms on one core)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
@@ -168,7 +168,8 @@ For textures they check the per-pixel derivatives against finite differences, mi
 scripts/
 ├── gen_test_models.py              # Generates the test OBJ models
 ├── gen_image_fixtures.py           # Generates the image decoder test files
-└── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
+├── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
+└── idct_bound.py                   # Input limits of the 32 bit JPEG inverse DCT
 tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
 ├── test_image.cpp                  # Image decoder tests
