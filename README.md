@@ -6,7 +6,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 
 > **Status: work in progress.** This is an experimental learning project, not a complete 3D renderer or a stable graphics library. Interfaces and features may change.
 
-> **Formerly DwRast.** Until December 2026 the project was called DwRast (`Dwrast-Rasterizer`). Older commits, pull requests and links still use that name; the executable was `dwrast_rasterizer`, the namespace `dwrast::` and the CMake options started with `DWRAST_`.
+> **Formerly DwRast.** Until December 2026 the project was called DwRast and the repository `Dwrast-Rasterizer`; links to the old address are redirected here. Older commits and pull requests still use the old name; the executable was `dwrast_rasterizer`, the namespace `dwrast::` and the CMake options started with `DWRAST_`.
 
 ## Current features
 
@@ -48,8 +48,8 @@ sudo apt install build-essential cmake ninja-build pkg-config libgtk-4-dev
 ## Build
 
 ```sh
-git clone https://github.com/Dogwalker-kryt/Dwrast-Rasterizer.git
-cd Dwrast-Rasterizer
+git clone https://github.com/Dogwalker-kryt/OpenRast.git
+cd OpenRast
 make
 ```
 
@@ -253,5 +253,5 @@ It's licensed under the GPL-3.0 licence
 
 ## Project links
 
-- [Source repository](https://github.com/Dogwalker-kryt/dwrast-rasterizer)
-- [Report a bug or request a feature](https://github.com/Dogwalker-kryt/dwrast-rasterizer/issues)
+- [Source repository](https://github.com/Dogwalker-kryt/OpenRast)
+- [Report a bug or request a feature](https://github.com/Dogwalker-kryt/OpenRast/issues)
