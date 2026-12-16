@@ -111,3 +111,16 @@ if(DWRAST_FUZZERS)
         target_link_libraries(${target} PRIVATE Threads::Threads)
     endforeach()
 endif()
+
+# bench/compare_llvmpipe renders the same frames with DwRast and with Mesa's llvmpipe (OpenGL on the CPU):
+# make compare checks that both draw the same image, then times both
+option(DWRAST_COMPARE "Build bench/compare_llvmpipe (needs the EGL and OpenGL headers, runs on Mesa's llvmpipe)" OFF)
+if(DWRAST_COMPARE)
+    find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
+    add_executable(compare_llvmpipe bench/compare_llvmpipe.cpp ${DWRAST_CORE_SOURCES})
+    target_include_directories(compare_llvmpipe PRIVATE src)
+    target_compile_options(compare_llvmpipe PRIVATE ${DWRAST_COMPILE_OPTIONS})
+    target_compile_definitions(compare_llvmpipe PRIVATE DWRAST_HAVE_GTK=0)
+    set_property(TARGET compare_llvmpipe PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
+    target_link_libraries(compare_llvmpipe PRIVATE Threads::Threads OpenGL::OpenGL OpenGL::EGL)
+endif()

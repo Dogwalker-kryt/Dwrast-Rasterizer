@@ -56,6 +56,21 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ./build-asan/dwrast_tests
 
+  llvmpipe:
+    name: same images as Mesa llvmpipe
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri
+      - name: build
+        run: |
+          cmake -S . -B build-compare -G Ninja -DDWRAST_COMPARE=ON -DDWRAST_GTK=OFF
+          cmake --build build-compare --target compare_llvmpipe
+      # one frame of each test model drawn by both, fails when they differ by more than rounding and edge pixels
+      - name: compare images
+        run: CHECK_ONLY=1 bench/run_compare.sh
+
   fuzz:
     name: fuzz for a minute each
     runs-on: ubuntu-24.04

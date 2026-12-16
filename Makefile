@@ -10,12 +10,14 @@
 #   make asan            address/UB sanitizer build into build-asan/
 #   make fuzz            libFuzzer targets (clang) into build-fuzz/, then runs FUZZER for FUZZ_TIME seconds
 #   make models          generate all test models into models/
+#   make compare         DwRast vs. Mesa llvmpipe (OpenGL on the CPU): image check, then frame times
 #
 # variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..." FUZZER=image|model FUZZ_TIME=300
 
 BUILD_DIR  ?= build
 ASAN_DIR   ?= build-asan
 FUZZ_DIR   ?= build-fuzz
+COMPARE_DIR ?= build-compare
 MODELS_DIR ?= models
 GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 
@@ -33,7 +35,7 @@ SIZE_ARGS = $(if $(W),-w $(W)) $(if $(H),-h $(H))
 # float-cast-overflow is not part of gcc's undefined, nan or huge floats converted to integers are undefined too
 ASAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g
 
-.PHONY: all build clean rebuild gtk bench test asan fuzz models help
+.PHONY: all build clean rebuild gtk bench test asan fuzz compare models help
 
 all: build
 
@@ -45,7 +47,7 @@ build: $(BUILD_DIR)/CMakeCache.txt
 	cmake --build $(BUILD_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR) $(COMPARE_DIR)
 
 rebuild: clean
 	$(MAKE) build
@@ -85,5 +87,11 @@ fuzz: $(FUZZ_DIR)/CMakeCache.txt
 	$(FUZZ_DIR)/fuzz_$(FUZZER) $(FUZZ_DIR)/corpus-$(FUZZER) $(FUZZ_DIR)/seeds/$(FUZZER) \
 		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=3000 -timeout=20 -artifact_prefix=$(FUZZ_DIR)/ $(ARGS)
 
+# results in build-compare/results.txt (raw) and results.md, see bench/RESULTS.md. QUICK=1 runs a short subset
+compare:
+	cmake -S . -B $(COMPARE_DIR) -G "$(GENERATOR)" -DDWRAST_COMPARE=ON -DDWRAST_GTK=OFF
+	cmake --build $(COMPARE_DIR) --target compare_llvmpipe
+	BIN=$(COMPARE_DIR)/compare_llvmpipe MODELS=$(MODELS_DIR) OUT=$(COMPARE_DIR) bench/run_compare.sh
+
 help:
-	@sed -n '1,15p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,16p' Makefile | sed 's/^# \{0,1\}//'
