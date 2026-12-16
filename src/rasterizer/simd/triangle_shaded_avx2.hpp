@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief the rasterizer of renderer_t: exact edge functions, the top left rule, depth test, perspective correct varyings and their derivatives
+ */
+
 #include "../Framebuffer/Framebuffer.hpp"
 #include <immintrin.h>
 #include <algorithm>

@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief the first rasterizer of the project: lines and flat color triangles, draws the demo triangles when there is no -obj
+ */
+
 #include "Framebuffer/Framebuffer.hpp"
 #include "vector/vec.h"
 #include "vector/triangle.h"

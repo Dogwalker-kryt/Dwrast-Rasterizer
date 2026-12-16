@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief building textures and their mip levels
+ */
+
 #include "texture.hpp"
 #include <algorithm>
 

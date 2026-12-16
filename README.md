@@ -38,6 +38,7 @@ JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are no
 - Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
   leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
 - Optional, for `make compare`: the EGL and OpenGL headers and Mesa (`libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri`).
+- Optional, for `make docs`: Doxygen and Graphviz (`doxygen graphviz`).
 
 On Debian or Ubuntu, install the build dependencies with:
 
@@ -76,6 +77,7 @@ Useful `make` targets:
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
 | `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
 | `make compare` | Render the test models with OpenRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
+| `make docs` | Generate the API reference with Doxygen into `build-docs/html/`. See [Documentation](#documentation). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -174,13 +176,19 @@ Texture sampling costs about as much per pixel as the rest of the pipeline toget
 
 OpenRast is faster in 33 of the 34 configurations: by 2.2× to 6.2× on the big meshes, where llvmpipe transforms the vertices on one thread, and by 1.2× to 1.7× where the time goes into the pixels. In the last one, a textured close-up in 4K on one thread, both are level within 2 %; textures are where the two are closest. Method, all results and caveats: [bench/RESULTS.md](bench/RESULTS.md).
 
+## Documentation
+
+- **[docs/architecture.md](docs/architecture.md)** follows a model from the `.obj` file to the finished image: loading, the vertex stage, clipping, exact rasterization, shading, textures and the threads, with the file and function for each step.
+- **API reference**: `make docs` generates it from the comments in the code into `build-docs/html/index.html` (needs `doxygen` and `graphviz`). Its start page, [docs/api.md](docs/api.md), says where to begin and shows how to render a model with the classes directly. CI builds it on every push and keeps the HTML as the `api-reference` artifact of the run.
+- **[bench/RESULTS.md](bench/RESULTS.md)**: OpenRast compared with Mesa's llvmpipe.
+
 ## Tests
 
 ```sh
 make test
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
+GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute, builds the API reference and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
 
@@ -199,6 +207,10 @@ The seeds come from the test data (`tests/fuzz/make_seeds.py`), what the fuzzer 
 ## Project layout
 
 ```text
+docs/
+├── architecture.md                 # How a model becomes an image, step by step
+├── api.md                          # Start page of the API reference
+└── Doxyfile                        # Doxygen settings (make docs)
 bench/
 ├── compare_llvmpipe.cpp            # The same frames with OpenRast and with Mesa llvmpipe: image check and timing
 ├── run_compare.sh                  # Runs the check and every configuration of RESULTS.md (make compare)

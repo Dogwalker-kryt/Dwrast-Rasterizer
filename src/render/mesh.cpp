@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief mesh_build(): triangulation, consistent winding, normals with a crease angle, vertex deduplication, materials and textures
+ */
+
 #include "mesh.hpp"
 #include <cmath>
 #include <cstring>

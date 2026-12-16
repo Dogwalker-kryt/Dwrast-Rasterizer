@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief vector functions that work on whole arrays
+ */
+
 #include "vec.h"
 
 static inline float hsum8_ps(const __m256 values) {

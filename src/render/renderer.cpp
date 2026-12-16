@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief renderer_t: vertex stage, rejecting and clipping, binning into tiles, drawing the tiles on all threads, the shade mode policies
+ */
+
 #include "renderer.hpp"
 #include "shading.hpp"
 #include "../rasterizer/simd/triangle_shaded_avx2.hpp"

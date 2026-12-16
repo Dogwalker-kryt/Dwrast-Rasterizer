@@ -1,6 +1,11 @@
 #pragma once
 
 /**
+ * @file
+ * @brief colored log lines for the terminal: log_info(), log_warn(), log_error(), log_bench() and the others
+ */
+
+/**
  * Terminal output helpers, usable from C and C++.
  *
  * every line looks like:  [tag]   message

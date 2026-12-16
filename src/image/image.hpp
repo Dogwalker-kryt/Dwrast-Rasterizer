@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief decoded images and the png, jpeg, tga and pnm decoders, all written from scratch
+ */
+
 #include <cstddef>
 #include <cstdint>
 #include <string>

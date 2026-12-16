@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief the light, blinn phong and the per pixel shaders
+ */
+
 #include "../rasterizer/vector/vec.h"
 #include "texture_sample.hpp"
 #include <immintrin.h>

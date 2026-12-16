@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief png decoder: every color type and bit depth, all five filters and adam7 interlacing
+ */
+
 #include "image.hpp"
 #include "inflate.hpp"
 #include <cstdlib>

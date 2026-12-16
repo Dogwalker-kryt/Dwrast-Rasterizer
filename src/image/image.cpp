@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief tga and pnm decoders, picking the decoder for a file and reading image files
+ */
+
 #include "image.hpp"
 #include <cctype>
 #include <cerrno>

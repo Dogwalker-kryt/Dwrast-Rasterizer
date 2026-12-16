@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief a wavefront obj model as it is in the file, before mesh_build() turns it into a mesh_t
+ */
+
 #include "../rasterizer/vector/triangle.h"
 #include <stdio.h>
 #include <stdint.h>

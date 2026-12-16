@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief textures with all their mip levels in one array, laid out for the avx2 samplers
+ */
+
 #include "../image/image.hpp"
 #include <cstdint>
 #include <vector>

@@ -1,0 +1,274 @@
+# How OpenRast works
+
+This document follows a model from the `.obj` file to the finished image: what happens once when it is loaded,
+what happens every frame, which file does what and why it is done that way. It is meant for reading the code
+alongside; function and file names are given so they can be searched for. The generated API reference
+(`make docs`, see the [README](../README.md#documentation)) lists every type and function with its comment.
+
+## Overview
+
+```mermaid
+flowchart TD
+    subgraph load["Once, when the model is loaded"]
+        obj["obj_load()<br/>obj_parser/obj_parser.c"] --> mtl["materials_load()<br/>render/material.cpp"]
+        mtl --> img["image_load()<br/>image/*.cpp: PNG, JPEG, TGA, PNM"]
+        img --> mesh["mesh_build()<br/>render/mesh.cpp"]
+        obj --> mesh
+        mesh --> tex["texture_build()<br/>render/texture.cpp: mip levels"]
+        tex --> fit["fit_model_matrix(), fit_camera_distance()<br/>render/camera.hpp"]
+    end
+
+    subgraph frame["Every frame: renderer_t::render_mesh(), render/renderer.cpp"]
+        setup["frame setup<br/>MVP, normal matrix, light"] --> vtx["vertex stage<br/>transform_vertices()"]
+        vtx --> walk["triangle walk<br/>walk_triangles(): reject, clip_triangle()"]
+        walk -->|1 thread| direct["direct_sink_t: draw right away"]
+        walk -->|n threads| bin["bin_sink_t: sort into 32 / 64 px tiles"]
+        bin --> tiles["draw_tile(): heaviest tiles first"]
+        direct --> fill["shade_and_fill(): facing, culling, bounds"]
+        tiles --> fill
+        fill --> raster["fill_triangle_shaded()<br/>rasterizer/simd/triangle_shaded_avx2.hpp"]
+        raster --> shade["shaders<br/>render/shading.hpp, texture_sample.hpp"]
+    end
+
+    fit --> setup
+    shade --> fb[("FB2 framebuffer + DB depth buffer<br/>rasterizer/Framebuffer/Framebuffer.hpp")]
+    fb --> ppm["-ppm: write_ppm_FB2()"]
+    fb --> gtk["-gtk: cairo draws the buffer<br/>gtkui/ui.cpp"]
+    fb --> bench["-bench: run_benchmark()<br/>application.hpp"]
+```
+
+## Where things are
+
+| Path | Role |
+| --- | --- |
+| `src/main.cpp` | Command line parsing, creates the buffers and the renderer, starts the window or renders once |
+| `src/application.hpp` | Application state, `load_model()`, `rasterize_frame()`, `run_benchmark()` |
+| `src/obj_parser/` | Wavefront OBJ parser, written in C |
+| `src/render/material.*` | MTL parsing, finding texture files on disk, loading them |
+| `src/image/` | Image decoders written from scratch: PNG with its own inflate, JPEG, TGA, PNM |
+| `src/render/texture.*`, `texture_sample.hpp` | Mipmapped textures and the AVX2 samplers |
+| `src/render/mesh.*` | Turns the parsed OBJ into a render mesh |
+| `src/render/camera.hpp` | Orbit camera, view and projection matrices, fitting the model into view |
+| `src/render/renderer.*` | The frame: vertex stage, clipping, binning, tiles, threads |
+| `src/render/shading.hpp` | Light, Blinn-Phong and the per-pixel shaders |
+| `src/render/thread_pool.*` | Persistent worker threads |
+| `src/rasterizer/simd/triangle_shaded_avx2.hpp` | The rasterizer: exact edge functions, depth test, interpolation |
+| `src/rasterizer/Framebuffer/` | `FB2` color buffer, `DB` depth buffer, PPM output |
+| `src/gtkui/` | The GTK4 window |
+| `src/rasterizer/openrast_rasterizer.hpp`, `simd/triangle_avx2.hpp` | The older flat-color path, used for the demo triangles without `-obj` |
+
+## Conventions
+
+| Space | Meaning |
+| --- | --- |
+| Model space | Coordinates as in the file |
+| World space | After the model matrix: `fit_model_matrix()` moves the model's center to the origin and scales it into a sphere of radius 1 |
+| View space | Right-handed, the camera looks down −z. The light is defined here, so it moves with the camera |
+| Clip space | After the projection, OpenGL style (`mat4f_perspective()`) |
+| NDC | x, y, z in [−1, 1] after dividing by w; z = −1 is the near plane |
+| Screen space | Pixels, origin top left, y down. Pixel (x, y) has its center at (x + 0.5, y + 0.5) |
+| Texture space | u, v from (0, 0) at the top left of the image to (1, 1) at the bottom right, repeating |
+
+- **Colors** are `uint32_t` in ARGB order (`0xAARRGGBB`), the same layout as Cairo's `ARGB32`, so the window can show the
+  framebuffer without converting it. Decoded images use it too.
+- **Matrices** (`mat4f_t`) are row major with column vectors: `m[row][col]`, translation in the last column.
+- **Depth** is NDC z, stored as float. The depth buffer is cleared to +infinity and a pixel is drawn when it is closer.
+- **Front faces** are counter-clockwise in NDC, as in OpenGL.
+
+## Loading a model
+
+This happens once, in `load_model()`, before GTK starts: GTK switches the process to the system locale, after which
+`strtof` would read `1.5` wrong with a German locale.
+
+1. **`obj_load()`** reads positions, texture coordinates, normals, vertex colors (`v x y z r g b`), faces with any
+   number of corners and negative indices, `mtllib` and `usemtl`. Invalid or non-finite numbers are rejected.
+2. **`materials_load()`** parses the MTL files the OBJ names. Only the diffuse color `Kd` and texture `map_Kd` (with its
+   `-s` and `-o` options) are used. Paths written on Windows still resolve: backslashes become slashes and every path
+   component is matched without regard to case (`find_file()`). Each texture is decoded by `image_load()`, which picks
+   the decoder from the file's first bytes; TGA has no signature and is chosen by the `.tga` ending. Images with more
+   than `IMAGE_MAX_PIXELS` pixels (as many as 8192 × 8192) or a side longer than 16384 are rejected when the header is
+   read, before the pixels are allocated.
+3. **`mesh_build()`** turns the OBJ into what the renderer draws:
+   - Polygons are fan-triangulated.
+   - Triangles whose winding disagrees with their neighbours get flipped (`orient_consistently()`): it walks connected pieces
+     through shared edges, and every piece keeps the side that most of its area already had.
+   - Every corner gets a normal: the one from the file, or the area-weighted average of the faces around it that are
+     within the crease angle (60°) of its own face. A cube keeps hard edges, a sphere gets smooth.
+   - Every triangle is then wound so its geometric normal points the same way as its vertex normals. That makes
+     back-face culling and two-sided lighting agree with the shading.
+   - Corners with the same position, normal, texture coordinate and material are merged into one render vertex.
+     Vertices on hard edges, texture seams and material borders are split.
+   - `v` is flipped, because OBJ counts it from the bottom and images are stored from the top row down.
+   - Per triangle it stores a face normal, a face color and a texture index; per mesh it notes whether every vertex has
+     the same color (`uniform_color`), so the shaders can skip interpolating it.
+   - If at least one triangle has a texture, every image becomes a texture with **`texture_build()`**, plus a 1 × 1
+     white one at index 0 for the triangles without. `texture_build()` builds the mip levels down to 1 × 1 (at most
+     16) with a 2 × 2 box filter. All levels live in one array; `level_offset`, `level_width` and `level_height` hold
+     16 entries each, so the sampler can look up the level of 8 pixels with two AVX2 registers.
+4. **`fit_model_matrix()`** and **`fit_camera_distance()`** put the model in a unit sphere at the origin and move the
+   camera back until that sphere fits the view.
+
+## A frame
+
+Everything below is `renderer_t::render_mesh()` in `src/render/renderer.cpp`.
+
+### Setup
+
+`frame_t` collects what the triangle stage needs: the model-view-projection matrix, the normal matrix, the light and
+half the viewport size. The model matrix only scales uniformly and the view only rotates and translates, so the normal
+matrix is the upper 3 × 3 of the model-view matrix with the scale divided out; normals stay unit length without a
+matrix inverse.
+
+### Vertex stage
+
+`transform_vertices()` runs once per vertex, not per triangle corner, and stores its results in `render_scratch_t`,
+which is kept between frames so a frame doesn't allocate:
+
+- **Clip coordinates** and an **outcode**: one bit for each frustum plane the vertex is outside of, and one for each
+  side of the **guard band**, which is four times as far from the center as the screen edges (NDC x, y in [−4, 4]).
+- **Screen coordinates**, unless the vertex is behind the near plane: x and y in pixels, **snapped to 1/16 pixel**
+  (`snap_to_subpixel()`), NDC z for the depth test and 1 / w for perspective correction.
+- **View-space normals**, when the shading mode needs them.
+
+With several threads the vertices are transformed in blocks of 4096.
+
+### Rejecting and clipping
+
+`walk_triangles()` goes through the triangles in mesh order:
+
+- If all three vertices are outside the same frustum plane, the triangle can't be visible and is skipped.
+- If any vertex is behind the near plane or outside the guard band, `clip_triangle()` clips it in clip space with
+  Sutherland-Hodgman against just those planes, carrying the varyings along, and fans the clipped polygon out into
+  triangles. It always interpolates from the inside to the outside vertex, so two triangles sharing an edge get
+  exactly the same new point and no crack opens between them. It is marked `cold`: only a few triangles per frame get
+  there.
+- Every other triangle goes straight to the rasterizer, also when it reaches past the screen edge. The rasterizer only
+  visits pixels inside the screen anyway, so clipping such triangles would cost time and buy nothing. The guard band
+  keeps the coordinates small enough for the exact edge math below; only triangles reaching far outside the screen pay
+  for clipping.
+
+Triangles crossing the far plane are not clipped, only those completely beyond it are skipped; the parts beyond it
+are drawn. The far plane is at 100 and the model fits in a unit sphere, so this only shows when zooming far out.
+
+### Facing and culling
+
+`shade_and_fill()` computes the triangle's area from the snapped corners in double (`triangle_area_exact()`). On the
+1/16 grid that is exact, so the facing is never wrong, even for slivers. Triangles without area are dropped, back
+faces too when culling is on. Otherwise `facing` is +1 or −1 and multiplies the normals, which gives two-sided
+lighting: an open model seen from inside is lit on the side you see. It is a multiplication and not a branch because
+the facing is random from one triangle to the next and a branch would mispredict.
+
+`triangle_pixel_bounds()` then finds the pixels whose centers can be inside the triangle, clamped to the screen or the
+tile. Tiny triangles often cover no pixel center at all and end here.
+
+### Rasterizing
+
+`fill_triangle_shaded()` in `src/rasterizer/simd/triangle_shaded_avx2.hpp` decides for each pixel center whether it
+is inside, depth tests it and runs the shader, always for 8 pixels of a row at once.
+
+**Exact edge functions.** A pixel is inside when it is on the inner side of all three edges. The edge function of an
+edge from a to b at point p is `(p.x − a.x)·(b.y − a.y) − (p.y − a.y)·(b.x − a.x)` up to sign. With corners snapped to
+1/16 pixel and pixel centers at half pixels, every value is a multiple of 1/256, and OpenRast computes it exactly: in
+float with one fused multiply-add for triangles up to 255 pixels (the comment on `EXACT_FLOAT_EXTENT` has the
+argument), in double for larger ones. Because nothing is rounded, the sign is always right.
+
+**Top-left rule.** A pixel center exactly on an edge belongs to the triangle only if that edge is a top or a left edge
+(`setup_edges()`). With exact values this gives every pixel to exactly one of the triangles sharing an edge or a
+vertex: no gaps, no pixel drawn twice. That is what "watertight" means in the README, and `tests/test_main.cpp`
+checks it on jittered grids and fans around shared vertices.
+
+**Depth first.** Rows are walked in blocks of 8 × 8 pixels. For each row of 8 the coverage mask comes from the three
+edge values; then z is interpolated (NDC z is linear in screen space) and compared with the depth buffer, using masked
+loads and stores so pixels outside the triangle are never touched. Only pixels that pass the depth test are shaded.
+
+**Perspective-correct varyings.** Normals, colors and texture coordinates are linear in 3D, not on the screen. The
+rasterizer interpolates 1 / w linearly in screen space, weights every corner by its own 1 / w and divides by the
+interpolated value: the same result a GPU gets.
+
+**Exact derivatives.** A texture needs to know how fast its coordinates change from pixel to pixel to pick a mip
+level. A GPU takes differences between neighbouring pixels in 2 × 2 quads. OpenRast differentiates the perspective
+interpolation analytically instead: each edge value changes by a constant per pixel step, which gives exact
+derivatives for every pixel, also at triangle edges and for single pixels. Only shaders that declare `DERIVATIVES`
+pay for them.
+
+**Independent of the rectangle.** What a pixel gets never depends on the bounds the triangle was clamped to. That is
+why drawing tile by tile gives the same image as drawing the whole screen at once.
+
+### Shading
+
+A *policy* in `renderer.cpp` (`flat_policy_t`, `smooth_policy_t`, `textured_flat_policy_t`, `textured_smooth_policy_t`,
+`normals_policy_t`) says which varyings a mode needs per vertex and builds the shader for a triangle. The shaders are
+in `src/render/shading.hpp`. The rasterizer is a template over the shader, so every mode compiles into its own
+pixel loop without virtual calls.
+
+- **Light** (`default_light()`): one directional light from the upper right, defined in view space so it moves with
+  the camera, plus ambient light. Ambient 0.15, diffuse 0.85, a white specular highlight of 0.35 · (n·h)^32.
+  The viewer counts as infinitely far away, so the half vector h is the same for every pixel.
+- **Flat**: lit once per triangle with the face normal and face color; the shader returns a constant.
+- **Smooth**: Blinn-Phong per pixel with the interpolated normal. Instead of normalizing the normal, the two dot
+  products are scaled by its inverse length (`_mm256_rsqrt_ps`).
+- **Textured**: the texture times the surface color (`Kd`, or the vertex color), lit per triangle or per pixel.
+  `texture_sample_trilinear()` takes the mip level from the derivatives: log2 of how many texels one pixel step covers,
+  along the screen axis where that is more. It samples the two levels around it bilinearly and blends them. Nearest
+  and bilinear filtering are there for comparison.
+- **Normals**: the view-space normal as a color.
+
+`pack_rgb()` clamps the result to [0, 1] and turns NaN into 0 before converting it to bytes, since converting NaN to
+an integer is undefined behavior.
+
+### Threads
+
+`thread_pool_t` keeps its workers alive between frames. The calling thread works as thread 0, and after a job the
+workers spin for about 50 to 100 µs before they sleep, because a frame starts several jobs right after each other and
+waking a sleeping thread costs tens of microseconds. `parallel_for()` hands out items through an atomic counter, so
+items may take very different time. With `-threads 0` there is one thread per physical core.
+
+With one thread, `direct_sink_t` draws every triangle as soon as the walk reaches it. With more:
+
+1. **Vertex stage** in blocks of 4096 vertices on all threads.
+2. **Binning**: the triangles are split into consecutive ranges, at least 1024 triangles and at most 4 per thread.
+   Each range is walked by one thread, which rejects, clips, culls and computes bounds as above and then appends the
+   triangle's index to the list of every tile its bounds touch (`bin_sink_t`). Clipped triangles are stored with
+   their corners and varyings. Tiles are 64 × 64 pixels, or 32 × 32 when the screen would get fewer than 256 tiles.
+3. **Sorting**: the tiles are ordered by how many triangles they got, heaviest first, so no thread starts a big tile
+   when the others are about to run out of work.
+4. **Drawing**: each thread takes the next tile, clears it (each thread clears its own memory, which is faster than
+   clearing the whole buffer first) and draws its triangles range by range, which is mesh order.
+
+Every pixel sees the same triangles in the same order as with one thread, and pixels don't depend on the tile
+bounds, so the image is bit-for-bit the same with any number of threads. The tests check that for color and depth.
+
+## Showing the result
+
+- **`-ppm`**: `write_ppm_FB2()` writes a binary P6 file.
+- **`-gtk`**: `realtime_tick()` runs once per monitor refresh. It turns the camera while the model spins, renders
+  when something changed and updates the statistics in the title twice a second. `draw()` wraps the framebuffer in a
+  Cairo image surface without copying it, since both use ARGB32.
+- **`-bench`**: `run_benchmark()` renders 5 warmup frames and then N frames during one full camera turn and prints
+  the frame times. `bench/compare_llvmpipe.cpp` uses the same loop to compare OpenRast with Mesa's llvmpipe, see
+  [bench/RESULTS.md](../bench/RESULTS.md).
+
+## Image decoders
+
+All of them are written from scratch and return an `image_t` in ARGB, rows from the top. Errors come back as text,
+and running out of memory is caught and reported instead of crashing.
+
+- **PNG** (`png.cpp`, `inflate.cpp`): every color type and bit depth, interlacing, all filters, an own inflate with
+  table-driven Huffman decoding. 16 bit samples are rounded to 8.
+- **JPEG** (`jpeg.cpp`): baseline, extended and progressive Huffman-coded files; gray, YCbCr, RGB, CMYK and YCCK; any
+  whole-number chroma subsampling; restart markers. It produces exactly the pixels libjpeg-turbo does (the tests
+  compare 29 files at tolerance 0): the same integer inverse DCT (`islow`), the same "fancy" upsampling and the same
+  color conversion tables. The inverse DCT runs in 32 bit AVX2 lanes; `scripts/idct_bound.py` computes the input sizes
+  up to which no intermediate value can overflow, and blocks above them take the exact 64 bit path.
+- **TGA** (`image.cpp`): true color, gray and color mapped, raw or run-length encoded, either origin.
+- **PNM** (`image.cpp`): P2, P3, P5 and P6 with any maxval.
+
+The tests feed them truncated and corrupted files, and two libFuzzer targets (`tests/fuzz/`) feed them random input
+under AddressSanitizer and UBSan.
+
+## The older flat-color path
+
+`src/rasterizer/openrast_rasterizer.hpp` and `simd/triangle_avx2.hpp` are the first rasterizer of the project: lines,
+and triangles in one color, with or without a depth buffer. Without `-obj` the program draws its four demo triangles
+with it. The renderer above doesn't use it. `Framebuffer<W, H>` in `Framebuffer.hpp` is a framebuffer whose size is
+fixed at compile time; the renderer uses the runtime-sized `FB2` instead.

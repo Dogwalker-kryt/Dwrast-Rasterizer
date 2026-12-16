@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief mtl parsing, finding texture files also when their case or slashes differ, loading the images
+ */
+
 #include "material.hpp"
 #include <dirent.h>
 #include <sys/stat.h>

@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief 2d, 3d and 4d float vectors, their structure of arrays form and the functions on them
+ */
+
 #include <stdint.h>
 #include <stddef.h>
 #include <immintrin.h>

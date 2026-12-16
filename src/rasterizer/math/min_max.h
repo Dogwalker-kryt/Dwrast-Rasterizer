@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief min and max for every integer width and for float
+ */
+
 #include <stdint.h>
 
 __always_inline int32_t min_i32_inline(const int32_t a, const int32_t b) {

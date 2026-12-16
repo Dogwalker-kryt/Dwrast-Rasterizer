@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief vertex and triangle types of the flat color path
+ */
+
 #include "vec.h"
 #include <stdbool.h>
 

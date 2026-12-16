@@ -1,0 +1,80 @@
+# OpenRast API reference
+
+OpenRast renders Wavefront OBJ models on the CPU: one mesh with its materials and textures, a perspective camera,
+clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading, on all cores with
+AVX2. This reference lists every type and function with its comment. How they work together, from the `.obj` file to
+the finished image, is described in
+[docs/architecture.md](https://github.com/Dogwalker-kryt/OpenRast/blob/main/docs/architecture.md); building and
+running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#readme).
+
+## Where to start
+
+| Task | Look at |
+| --- | --- |
+| Draw a mesh | `renderer_t` and `renderer_t::render_mesh()` in `render/renderer.hpp`, `render_settings_t` |
+| Load a model | `obj_load()` in `obj_parser/obj_parser.h`, `materials_load()` in `render/material.hpp`, `mesh_build()` and `mesh_t` in `render/mesh.hpp` |
+| Place the camera | `camera_t`, `fit_model_matrix()`, `fit_camera_distance()`, `camera_orbit()` in `render/camera.hpp` |
+| Color and depth buffers | `openrast::FB2`, `openrast::DB`, `openrast::create_FB2()`, `openrast::write_ppm_FB2()` in `rasterizer/Framebuffer/Framebuffer.hpp` |
+| Rasterize a triangle yourself | `openrast::simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
+| Shading | `light_t`, `default_light()` and the shaders in `render/shading.hpp` |
+| Textures | `texture_t`, `texture_build()` in `render/texture.hpp`, the samplers in `render/texture_sample.hpp` |
+| Decode images | `image_load()`, `image_decode()` and `image_t` in `image/image.hpp` |
+| Threads | `thread_pool_t` in `render/thread_pool.hpp` |
+
+## Rendering a model to a PPM file
+
+This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -ppm model.ppm`, without the logging:
+
+```cpp
+#include "obj_parser/obj_parser.h"
+#include "rasterizer/colors.h"
+#include "render/camera.hpp"
+#include "render/material.hpp"
+#include "render/mesh.hpp"
+#include "render/renderer.hpp"
+
+bool render_to_ppm(const char *obj_path, const char *ppm_path) {
+    obj_model model{};
+    if (!obj_load(obj_path, &model)) {
+        obj_free(&model);
+        return false;
+    }
+
+    material_library_t library;
+    std::vector<std::string> warnings; // textures that could not be loaded, unknown materials, ...
+    mesh_t mesh;
+    const bool built = materials_load(obj_path, &model, &library, &warnings) &&
+                       mesh_build(&model, &library, 1.0471976f /* 60 degree crease angle */, &mesh);
+    obj_free(&model);
+    if (!built) return false;
+
+    // the model in a unit sphere at the origin, the camera far enough back to see all of it
+    const mat4f_t model_matrix = fit_model_matrix(&mesh);
+    camera_t camera;
+    camera.distance = fit_camera_distance(&camera, 1920.0f / 1080.0f);
+
+    openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
+    openrast::DB *db = openrast::create_DB(1920, 1080);
+    renderer_t renderer(0);           // one thread per physical core
+    const render_settings_t settings; // smooth shading, trilinear filtering, no culling
+    const color_t background = BLACK;
+    renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
+
+    const bool written = openrast::write_ppm_FB2(fb, ppm_path);
+    openrast::destroy_DB(db);
+    openrast::destroy_FB2(fb);
+    return written;
+}
+```
+
+Link it with the sources listed in `OPENRAST_CORE_SOURCES` in `CMakeLists.txt` and compile with AVX2 and FMA
+(`-mavx2 -mfma`).
+
+## Conventions
+
+- Colors are `uint32_t` in ARGB order (`0xAARRGGBB`), images and framebuffers store rows from the top.
+- Matrices (`mat4f_t`) are row major with column vectors, `m[row][col]`, and follow OpenGL: the camera looks down −z,
+  NDC z goes from −1 at the near plane to 1 at the far plane.
+- Screen space is in pixels with the origin at the top left; pixel (x, y) has its center at (x + 0.5, y + 0.5).
+- Functions that can fail return `false` and, where they take one, put the reason into a `std::string`. Running out
+  of memory is reported the same way.
