@@ -2,15 +2,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "rasterizer/dwrast_rasterizer.hpp"
-#if DWRAST_HAVE_GTK
+#include "rasterizer/openrast_rasterizer.hpp"
+#if OPENRAST_HAVE_GTK
 #include "gtkui/ui.hpp"
 #endif
 #include "application.hpp"
 #include "log.h"
 
-#ifndef DWRAST_VERSION
-#define DWRAST_VERSION "dev"
+#ifndef OPENRAST_VERSION
+#define OPENRAST_VERSION "dev"
 #endif
 
 namespace {
@@ -20,7 +20,7 @@ constexpr unsigned long MAX_THREADS = 256;
 
 void print_usage() {
     printf(
-        "usage: dwrast_rasterizer [options]\n"
+        "usage: openrast [options]\n"
         "\n"
         "  -obj <path>        render a wavefront .obj model instead of the demo triangles\n"
         "  -gtk               open the interactive window\n"
@@ -83,7 +83,7 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
         if (is("-help", "--help")) {
             *show_help = true;
         } else if (is("-gtk")) {
-#if DWRAST_HAVE_GTK
+#if OPENRAST_HAVE_GTK
             state->use_gtk_ = true;
 #else
             log_error(ANSI_BOLD "-gtk" ANSI_RESET " is not available, this build has no GTK4 " ANSI_GRAY
@@ -171,13 +171,13 @@ int run(application_t *state, const int argc, char **argv) {
     if (state->obj_file_path && !load_model(state)) return -1;
 
     const size_t pixels = static_cast<size_t>(state->width) * state->height;
-    state->frame_buffer_ = dwrast::create_FB2(state->width, state->height);
-    dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
+    state->frame_buffer_ = openrast::create_FB2(state->width, state->height);
+    openrast::clear_buf_FB2(state->frame_buffer_, BLACK);
     log_info("framebuffer   " ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY "   %zu px · %.1f MiB" ANSI_RESET,
              state->width, state->height, pixels, pixels * sizeof(uint32_t) / (1024.0 * 1024.0));
 
     if (state->has_model || state->use_depth_buffer) {
-        state->depth_buffer = dwrast::create_DB(state->width, state->height);
+        state->depth_buffer = openrast::create_DB(state->width, state->height);
         log_info("depth buffer  " ANSI_BOLD ANSI_GREEN "on" ANSI_RESET ANSI_GRAY "   %.1f MiB" ANSI_RESET,
                  pixels * sizeof(float) / (1024.0 * 1024.0));
     }
@@ -194,7 +194,7 @@ int run(application_t *state, const int argc, char **argv) {
 
     if (state->bench_frames) run_benchmark(state);
 
-#if DWRAST_HAVE_GTK
+#if OPENRAST_HAVE_GTK
     if (state->use_gtk_) {
         log_gtk("opening window " ANSI_GRAY "(close it or press q / ctrl+c to quit, -help lists the controls)" ANSI_RESET);
 
@@ -213,7 +213,7 @@ int run(application_t *state, const int argc, char **argv) {
 #endif
 
     if (state->write_ppm) {
-        if (!dwrast::write_ppm_FB2(state->frame_buffer_, state->ppm_file_name)) {
+        if (!openrast::write_ppm_FB2(state->frame_buffer_, state->ppm_file_name)) {
             log_error("could not write ppm " ANSI_BOLD "%s" ANSI_RESET, state->ppm_file_name);
             return -1;
         }
@@ -227,7 +227,7 @@ int run(application_t *state, const int argc, char **argv) {
 } // namespace
 
 int main(int argc, char **argv) {
-    log_header(DWRAST_VERSION);
+    log_header(OPENRAST_VERSION);
 
     application_t state{};
     state.exit_code = static_cast<int8_t>(run(&state, argc, argv));

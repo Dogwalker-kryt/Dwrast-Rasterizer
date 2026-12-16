@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(dwrast_rasterizer
+project(openrast
     VERSION 0.1.0
     LANGUAGES C CXX
 )
@@ -14,21 +14,21 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Threads REQUIRED)
 
 # the interactive window. without GTK4 everything else still builds: rendering to PPM, the benchmark, the tests
-option(DWRAST_GTK "Build the interactive GTK4 window (-gtk)" ON)
-if(DWRAST_GTK)
+option(OPENRAST_GTK "Build the interactive GTK4 window (-gtk)" ON)
+if(OPENRAST_GTK)
     find_package(PkgConfig)
     if(PKG_CONFIG_FOUND)
         pkg_check_modules(GTK4 IMPORTED_TARGET gtk4)
     endif()
     if(NOT GTK4_FOUND)
         message(WARNING "GTK4 not found, building without the window (-gtk). Install libgtk-4-dev for it, "
-                        "or pass -DDWRAST_GTK=OFF to silence this.")
-        set(DWRAST_GTK OFF)
+                        "or pass -DOPENRAST_GTK=OFF to silence this.")
+        set(OPENRAST_GTK OFF)
     endif()
 endif()
 
 # everything except the window, shared by the app and the tests
-set(DWRAST_CORE_SOURCES
+set(OPENRAST_CORE_SOURCES
     src/rasterizer/vector/vec.c
     src/obj_parser/obj_parser.c
     src/render/mesh.cpp
@@ -44,12 +44,12 @@ set(DWRAST_CORE_SOURCES
 
 # link time optimization where the compiler and linker can do it (clang needs lld or the gold plugin for it)
 include(CheckIPOSupported)
-check_ipo_supported(RESULT DWRAST_LTO OUTPUT DWRAST_LTO_ERROR LANGUAGES C CXX)
-if(NOT DWRAST_LTO)
-    message(STATUS "link time optimization not available: ${DWRAST_LTO_ERROR}")
+check_ipo_supported(RESULT OPENRAST_LTO OUTPUT OPENRAST_LTO_ERROR LANGUAGES C CXX)
+if(NOT OPENRAST_LTO)
+    message(STATUS "link time optimization not available: ${OPENRAST_LTO_ERROR}")
 endif()
 
-set(DWRAST_COMPILE_OPTIONS
+set(OPENRAST_COMPILE_OPTIONS
     -Wall
     -Wextra
     -Wpedantic
@@ -59,68 +59,68 @@ set(DWRAST_COMPILE_OPTIONS
     -mfma
 )
 
-add_executable(dwrast_rasterizer
+add_executable(openrast
     src/main.cpp
-    ${DWRAST_CORE_SOURCES}
+    ${OPENRAST_CORE_SOURCES}
 )
 
-target_compile_definitions(dwrast_rasterizer
+target_compile_definitions(openrast
     PRIVATE
-        DWRAST_VERSION="${PROJECT_VERSION}"
+        OPENRAST_VERSION="${PROJECT_VERSION}"
 )
 
-target_link_libraries(dwrast_rasterizer
+target_link_libraries(openrast
     PRIVATE
         Threads::Threads
 )
 
-if(DWRAST_GTK)
-    target_sources(dwrast_rasterizer PRIVATE src/gtkui/ui.cpp)
-    target_compile_definitions(dwrast_rasterizer PRIVATE DWRAST_HAVE_GTK=1)
-    target_link_libraries(dwrast_rasterizer PRIVATE PkgConfig::GTK4)
+if(OPENRAST_GTK)
+    target_sources(openrast PRIVATE src/gtkui/ui.cpp)
+    target_compile_definitions(openrast PRIVATE OPENRAST_HAVE_GTK=1)
+    target_link_libraries(openrast PRIVATE PkgConfig::GTK4)
 endif()
 
-target_compile_options(dwrast_rasterizer PRIVATE ${DWRAST_COMPILE_OPTIONS})
-set_property(TARGET dwrast_rasterizer PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
+target_compile_options(openrast PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+set_property(TARGET openrast PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
 
 enable_testing()
 
-add_executable(dwrast_tests
+add_executable(openrast_tests
     tests/test_main.cpp
     tests/test_image.cpp
     tests/test_texture.cpp
-    ${DWRAST_CORE_SOURCES}
+    ${OPENRAST_CORE_SOURCES}
 )
 
-target_compile_options(dwrast_tests PRIVATE ${DWRAST_COMPILE_OPTIONS})
-set_property(TARGET dwrast_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
-target_link_libraries(dwrast_tests PRIVATE Threads::Threads)
-target_compile_definitions(dwrast_tests PRIVATE DWRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+set_property(TARGET openrast_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
+target_link_libraries(openrast_tests PRIVATE Threads::Threads)
+target_compile_definitions(openrast_tests PRIVATE OPENRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
 
-add_test(NAME dwrast_tests COMMAND dwrast_tests)
+add_test(NAME openrast_tests COMMAND openrast_tests)
 
 # libFuzzer targets for the file parsers and the renderer, clang only: make fuzz builds them into build-fuzz/
-option(DWRAST_FUZZERS "Build the libFuzzer targets in tests/fuzz (needs clang)" OFF)
-if(DWRAST_FUZZERS)
-    set(DWRAST_FUZZ_FLAGS -fsanitize=fuzzer,address,undefined,float-cast-overflow
+option(OPENRAST_FUZZERS "Build the libFuzzer targets in tests/fuzz (needs clang)" OFF)
+if(OPENRAST_FUZZERS)
+    set(OPENRAST_FUZZ_FLAGS -fsanitize=fuzzer,address,undefined,float-cast-overflow
                           -fno-sanitize-recover=undefined,float-cast-overflow -fno-omit-frame-pointer -g)
     foreach(target fuzz_image fuzz_model)
-        add_executable(${target} tests/fuzz/${target}.cpp ${DWRAST_CORE_SOURCES})
-        target_compile_options(${target} PRIVATE ${DWRAST_FUZZ_FLAGS} -O1 -march=native -mavx2 -mfma)
-        target_link_options(${target} PRIVATE ${DWRAST_FUZZ_FLAGS})
+        add_executable(${target} tests/fuzz/${target}.cpp ${OPENRAST_CORE_SOURCES})
+        target_compile_options(${target} PRIVATE ${OPENRAST_FUZZ_FLAGS} -O1 -march=native -mavx2 -mfma)
+        target_link_options(${target} PRIVATE ${OPENRAST_FUZZ_FLAGS})
         target_link_libraries(${target} PRIVATE Threads::Threads)
     endforeach()
 endif()
 
-# bench/compare_llvmpipe renders the same frames with DwRast and with Mesa's llvmpipe (OpenGL on the CPU):
+# bench/compare_llvmpipe renders the same frames with OpenRast and with Mesa's llvmpipe (OpenGL on the CPU):
 # make compare checks that both draw the same image, then times both
-option(DWRAST_COMPARE "Build bench/compare_llvmpipe (needs the EGL and OpenGL headers, runs on Mesa's llvmpipe)" OFF)
-if(DWRAST_COMPARE)
+option(OPENRAST_COMPARE "Build bench/compare_llvmpipe (needs the EGL and OpenGL headers, runs on Mesa's llvmpipe)" OFF)
+if(OPENRAST_COMPARE)
     find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
-    add_executable(compare_llvmpipe bench/compare_llvmpipe.cpp ${DWRAST_CORE_SOURCES})
+    add_executable(compare_llvmpipe bench/compare_llvmpipe.cpp ${OPENRAST_CORE_SOURCES})
     target_include_directories(compare_llvmpipe PRIVATE src)
-    target_compile_options(compare_llvmpipe PRIVATE ${DWRAST_COMPILE_OPTIONS})
-    target_compile_definitions(compare_llvmpipe PRIVATE DWRAST_HAVE_GTK=0)
-    set_property(TARGET compare_llvmpipe PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
+    target_compile_options(compare_llvmpipe PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+    target_compile_definitions(compare_llvmpipe PRIVATE OPENRAST_HAVE_GTK=0)
+    set_property(TARGET compare_llvmpipe PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
     target_link_libraries(compare_llvmpipe PRIVATE Threads::Threads OpenGL::OpenGL OpenGL::EGL)
 endif()

@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
-using dwrast::simd::pixel_rect_t;
-using dwrast::simd::raster_triangle_t;
+using openrast::simd::pixel_rect_t;
+using openrast::simd::raster_triangle_t;
 
 int g_checks = 0;
 int g_failures = 0;
@@ -31,18 +31,18 @@ int g_failures = 0;
 static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vector<int> &hits) {
     raster_triangle_t<0> tri{};
     for (int k = 0; k < 3; ++k) {
-        tri.x[k] = dwrast::simd::snap_to_subpixel(x[k]);
-        tri.y[k] = dwrast::simd::snap_to_subpixel(y[k]);
+        tri.x[k] = openrast::simd::snap_to_subpixel(x[k]);
+        tri.y[k] = openrast::simd::snap_to_subpixel(y[k]);
         tri.z[k] = 0.0f;
         tri.inv_w[k] = 1.0f;
     }
 
-    const double area = dwrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
+    const double area = openrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
     pixel_rect_t bounds;
-    if (area == 0.0 || !dwrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
+    if (area == 0.0 || !openrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
 
     const flat_shader_t shader{_mm256_set1_epi32(-1)};
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
+    openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
 
     // the fill never writes outside bounds, so only that part has to be counted and cleared
     for (int32_t py = bounds.min_y; py <= bounds.max_y; ++py) {
@@ -149,8 +149,8 @@ static void test_watertight_fan(const char *name, const float cx, const float cy
     float rim_y[SLICES];
     for (int s = 0; s < SLICES; ++s) {
         const float a = 6.28318530718f * s / SLICES;
-        rim_x[s] = dwrast::simd::snap_to_subpixel(cx + radius * std::cos(a));
-        rim_y[s] = dwrast::simd::snap_to_subpixel(cy + radius * std::sin(a));
+        rim_x[s] = openrast::simd::snap_to_subpixel(cx + radius * std::cos(a));
+        rim_y[s] = openrast::simd::snap_to_subpixel(cy + radius * std::sin(a));
     }
 
     for (int s = 0; s < SLICES; ++s) {
@@ -205,10 +205,10 @@ static void test_perspective_interpolation() {
         tri.var[k][0] = v[k];
     }
 
-    const double area = dwrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
+    const double area = openrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
     pixel_rect_t bounds;
-    dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, passthrough_shader_t{});
+    openrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
+    openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, passthrough_shader_t{});
 
     int checked = 0;
     double worst = 0.0;
@@ -670,7 +670,7 @@ static void test_hostile_input() {
 }
 
 int main() {
-    printf("dwrast tests\n");
+    printf("openrast tests\n");
 
     for (uint32_t seed = 1; seed <= 20; ++seed) {
         test_watertight_grid("small grid, random", 61, 47, 0.0f, seed);

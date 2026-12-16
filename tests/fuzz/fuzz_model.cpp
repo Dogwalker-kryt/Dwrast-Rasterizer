@@ -54,8 +54,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (!built) return 0;
 
     static renderer_t renderer(2);
-    static dwrast::FB2 *fb = dwrast::create_FB2(67, 45);
-    static dwrast::DB *db = dwrast::create_DB(67, 45);
+    static openrast::FB2 *fb = openrast::create_FB2(67, 45);
+    static openrast::DB *db = openrast::create_DB(67, 45);
     camera_t camera;
     camera.yaw = (flags & 7) * 0.9f;
     camera.pitch = ((flags >> 3) & 3) * 0.5f - 0.7f;

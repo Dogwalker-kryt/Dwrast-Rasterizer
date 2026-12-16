@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace dwrast::simd {
+namespace openrast::simd {
 
 struct edge_plane_t {
     float anchor_x;
@@ -226,4 +226,4 @@ __always_inline void fill_triangle_8x8_depth(FB2 *fb, DB *db, const triangle_t *
     }
 }
 
-} // namespace dwrast::simd
+} // namespace openrast::simd

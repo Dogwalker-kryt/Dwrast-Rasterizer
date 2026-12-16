@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../rasterizer/dwrast_rasterizer.hpp"
+#include "../rasterizer/openrast_rasterizer.hpp"
 #include "../application.hpp"
 #include <gtk/gtk.h>
 #include <cairo.h>

@@ -7,8 +7,8 @@
 #include <cstring>
 #include <type_traits>
 
-using dwrast::simd::pixel_rect_t;
-using dwrast::simd::raster_triangle_t;
+using openrast::simd::pixel_rect_t;
+using openrast::simd::raster_triangle_t;
 
 const char *shade_mode_name(const shade_mode_t mode) {
     switch (mode) {
@@ -131,8 +131,8 @@ __always_inline vec3f_t mat3f_mul_vec3f(const mat3f_t &mat, const vec3f_t v) {
  * @brief everything the triangle stage needs for one frame
  */
 struct frame_t {
-    dwrast::FB2 *fb;
-    dwrast::DB *db;
+    openrast::FB2 *fb;
+    openrast::DB *db;
     const mesh_t *mesh;
     const render_scratch_t *scratch;
     mat4f_t mvp;
@@ -149,8 +149,8 @@ struct frame_t {
 __always_inline vec4f_t project_to_screen(const vec4f_t c, const float half_width, const float half_height) {
     const float inv_w = 1.0f / c.w;
     return {
-        dwrast::simd::snap_to_subpixel((c.x * inv_w + 1.0f) * half_width),
-        dwrast::simd::snap_to_subpixel((1.0f - c.y * inv_w) * half_height),
+        openrast::simd::snap_to_subpixel((c.x * inv_w + 1.0f) * half_width),
+        openrast::simd::snap_to_subpixel((1.0f - c.y * inv_w) * half_height),
         c.z * inv_w,
         inv_w
     };
@@ -400,7 +400,7 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
                                     const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, VarSource var_source) {
     constexpr int N = Policy::N;
 
-    const double area = dwrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
+    const double area = openrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
     if (!(std::fabs(area) > 0.0)) return; // degenerate, or nan from a broken vertex
 
     // counter clockwise in NDC is the front, the y flip to screen space makes the front side negative
@@ -408,7 +408,7 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
     if (back && frame.cull_backfaces) return;
 
     pixel_rect_t bounds;
-    if (!dwrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, &bounds)) return;
+    if (!openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, &bounds)) return;
 
     // seen from behind: light the side that faces the camera. a multiply instead of a branch,
     // facing is random per triangle and a branch would mispredict half the time
@@ -423,7 +423,7 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
     }
 
     // the exact area is a multiple of 1/256, rounding it to float keeps it away from 0
-    dwrast::simd::fill_triangle_shaded(frame.fb, frame.db, tri, static_cast<float>(area), bounds, policy.shader(frame, triangle, facing));
+    openrast::simd::fill_triangle_shaded(frame.fb, frame.db, tri, static_cast<float>(area), bounds, policy.shader(frame, triangle, facing));
 }
 
 /**
@@ -432,10 +432,10 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
  */
 __always_inline bool visible_bounds(const frame_t &frame, const vec4f_t s0, const vec4f_t s1, const vec4f_t s2,
                                     const pixel_rect_t &rect, pixel_rect_t *bounds) {
-    const double area = dwrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
+    const double area = openrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
     if (!(std::fabs(area) > 0.0)) return false;
     if (area > 0.0 && frame.cull_backfaces) return false;
-    return dwrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, bounds);
+    return openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, bounds);
 }
 
 /**
@@ -714,7 +714,7 @@ unsigned renderer_t::threads() const {
     return state_->pool.size();
 }
 
-void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
+void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                              const camera_t *camera, const render_settings_t *settings, const color_t *clear_color) {
     if (fb->width == 0 || fb->height == 0) return;
 
@@ -723,8 +723,8 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
     const bool threaded = pool.size() > 1;
 
     if (!threaded && clear_color) {
-        dwrast::clear_buf_FB2(fb, *clear_color);
-        dwrast::clear_DB(db, INFINITY);
+        openrast::clear_buf_FB2(fb, *clear_color);
+        openrast::clear_DB(db, INFINITY);
     }
 
     const pixel_rect_t screen = {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->height) - 1};

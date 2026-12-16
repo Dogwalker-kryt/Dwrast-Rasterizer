@@ -1,23 +1,23 @@
-// Compares DwRast with Mesa's llvmpipe, a JIT compiled, multithreaded CPU implementation of OpenGL.
+// Compares OpenRast with Mesa's llvmpipe, a JIT compiled, multithreaded CPU implementation of OpenGL.
 // Both get the same mesh, matrices, light and shader math (OpenGL 3.3 core through EGL, no window needed),
 // the same buffers (8 bit color, 32 bit float depth) and the same textures with the same mip levels.
 //
-//   compare_llvmpipe bench <dwrast|llvmpipe> <model.obj> <width> <height> [options]
+//   compare_llvmpipe bench <openrast|llvmpipe> <model.obj> <width> <height> [options]
 //       renders the frames of one camera turn like -bench and prints one line of frame time stats
 //   compare_llvmpipe check <model.obj> <width> <height> [options]
 //       renders one frame with both and fails when the images differ more than rounding and edge pixels can explain
 //
 //   options: -frames <n> (100)  -threads <n> (0 = one per cpu core)  -shade <smooth|normals>  -zoom <f> (1, < 1 is closer)
-//            -ppm <prefix>  writes <prefix>dwrast.ppm, <prefix>llvmpipe.ppm and, for check, <prefix>diff.ppm
+//            -ppm <prefix>  writes <prefix>openrast.ppm, <prefix>llvmpipe.ppm and, for check, <prefix>diff.ppm
 //
-// -threads 1 runs llvmpipe with LP_NUM_THREADS=0, so it does everything on the calling thread like DwRast does.
+// -threads 1 runs llvmpipe with LP_NUM_THREADS=0, so it does everything on the calling thread like OpenRast does.
 #define GL_GLEXT_PROTOTYPES 1
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
 
-#include "rasterizer/dwrast_rasterizer.hpp"
+#include "rasterizer/openrast_rasterizer.hpp"
 #include "application.hpp"
 #include "render/shading.hpp"
 
@@ -215,7 +215,7 @@ void llvmpipe_destroy(llvmpipe_t *gl) {
 }
 
 /**
- * @brief uploads the mesh and its textures, builds the shader and an offscreen framebuffer like DwRast's
+ * @brief uploads the mesh and its textures, builds the shader and an offscreen framebuffer like OpenRast's
  */
 bool llvmpipe_setup(llvmpipe_t *gl, const application_t &state) {
     const mesh_t &mesh = state.mesh;
@@ -278,7 +278,7 @@ bool llvmpipe_setup(llvmpipe_t *gl, const application_t &state) {
             GLuint name = 0;
             glGenTextures(1, &name);
             glBindTexture(GL_TEXTURE_2D, name);
-            // DwRast's own mip levels, so both filter the same texels. ARGB in a uint32_t is BGRA in memory
+            // OpenRast's own mip levels, so both filter the same texels. ARGB in a uint32_t is BGRA in memory
             for (int level = 0; level < texture.levels; ++level) {
                 glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, texture.level_width[level], texture.level_height[level], 0,
                              GL_BGRA, GL_UNSIGNED_BYTE, texture.texels.data() + texture.level_offset[level]);
@@ -350,7 +350,7 @@ void llvmpipe_frame(const llvmpipe_t &gl, const application_t &state) {
         for (int c = 0; c < 3; ++c) normal_matrix[r * 3 + c] = model_view.m[r][c] / scale;
     }
 
-    // DwRast's matrices are row major
+    // OpenRast's matrices are row major
     glUniformMatrix4fv(gl.mvp_location, 1, GL_TRUE, &mvp.m[0][0]);
     glUniformMatrix3fv(gl.normal_matrix_location, 1, GL_TRUE, normal_matrix);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -363,7 +363,7 @@ void llvmpipe_frame(const llvmpipe_t &gl, const application_t &state) {
 }
 
 /**
- * @brief the frame as ARGB rows from top to bottom, like DwRast's framebuffer
+ * @brief the frame as ARGB rows from top to bottom, like OpenRast's framebuffer
  */
 std::vector<uint32_t> llvmpipe_read(const application_t &state) {
     const size_t width = state.width;
@@ -377,15 +377,15 @@ std::vector<uint32_t> llvmpipe_read(const application_t &state) {
     return pixels;
 }
 
-// ---------------------------------------------------------------------------------------------- DwRast
+// ---------------------------------------------------------------------------------------------- OpenRast
 
-void dwrast_setup(application_t *state, const unsigned threads) {
-    state->frame_buffer_ = dwrast::create_FB2(state->width, state->height);
-    state->depth_buffer = dwrast::create_DB(state->width, state->height);
+void openrast_setup(application_t *state, const unsigned threads) {
+    state->frame_buffer_ = openrast::create_FB2(state->width, state->height);
+    state->depth_buffer = openrast::create_DB(state->width, state->height);
     state->renderer = std::make_unique<renderer_t>(threads);
 }
 
-std::vector<uint32_t> dwrast_read(const application_t &state) {
+std::vector<uint32_t> openrast_read(const application_t &state) {
     const uint32_t *buffer = state.frame_buffer_->buffer;
     return std::vector<uint32_t>(buffer, buffer + state.width * state.height);
 }
@@ -436,24 +436,24 @@ int run_bench(application_t *state, const options_t &options, const bool use_llv
         pixels = llvmpipe_read(*state);
         readback_ms = elapsed_ms(start);
     } else {
-        dwrast_setup(state, threads);
+        openrast_setup(state, threads);
         times = time_camera_turn(state, options.frames, [&] { rasterize_frame(state); });
         rasterize_frame(state);
-        pixels = dwrast_read(*state);
+        pixels = openrast_read(*state);
     }
 
     if (options.ppm_prefix) {
-        write_ppm(std::string(options.ppm_prefix) + (use_llvmpipe ? "llvmpipe.ppm" : "dwrast.ppm"), pixels, state->width, state->height);
+        write_ppm(std::string(options.ppm_prefix) + (use_llvmpipe ? "llvmpipe.ppm" : "openrast.ppm"), pixels, state->width, state->height);
     }
 
     double total = 0.0;
     for (const double t : times) total += t;
     std::sort(times.begin(), times.end());
 
-    // readback_ms is not part of the frame times: DwRast draws straight into memory the caller can read
+    // readback_ms is not part of the frame times: OpenRast draws straight into memory the caller can read
     printf("RESULT engine=%s threads=%u model=%s size=%lux%lu shade=%s zoom=%.2f triangles=%zu frames=%u "
            "avg_ms=%.3f median_ms=%.3f min_ms=%.3f max_ms=%.3f readback_ms=%.3f gl_renderer=\"%s\" gl_version=\"%s\"\n",
-           use_llvmpipe ? "llvmpipe" : "dwrast", threads, model_name(options.model), state->width, state->height,
+           use_llvmpipe ? "llvmpipe" : "openrast", threads, model_name(options.model), state->width, state->height,
            shade_name(state->settings.shade), options.zoom, state->mesh.triangle_count(), options.frames,
            total / times.size(), times[times.size() / 2], times.front(), times.back(), readback_ms,
            gl.renderer.c_str(), gl.version.c_str());
@@ -468,9 +468,9 @@ int run_check(application_t *state, const options_t &options) {
     llvmpipe_frame(gl, *state);
     const std::vector<uint32_t> reference = llvmpipe_read(*state);
 
-    dwrast_setup(state, options.threads);
+    openrast_setup(state, options.threads);
     rasterize_frame(state);
-    const std::vector<uint32_t> pixels = dwrast_read(*state);
+    const std::vector<uint32_t> pixels = openrast_read(*state);
 
     double diff_sum = 0.0;
     size_t bad = 0, only_one = 0, drawn_by_any = 0;
@@ -512,7 +512,7 @@ int run_check(application_t *state, const options_t &options) {
 
     if (options.ppm_prefix) {
         const std::string prefix = options.ppm_prefix;
-        write_ppm(prefix + "dwrast.ppm", pixels, state->width, state->height);
+        write_ppm(prefix + "openrast.ppm", pixels, state->width, state->height);
         write_ppm(prefix + "llvmpipe.ppm", reference, state->width, state->height);
         write_ppm(prefix + "diff.ppm", diff_image, state->width, state->height); // differences times 8
     }
@@ -523,7 +523,7 @@ int run_check(application_t *state, const options_t &options) {
 
 void usage() {
     fprintf(stderr,
-            "usage: compare_llvmpipe bench <dwrast|llvmpipe> <model.obj> <width> <height> [options]\n"
+            "usage: compare_llvmpipe bench <openrast|llvmpipe> <model.obj> <width> <height> [options]\n"
             "       compare_llvmpipe check <model.obj> <width> <height> [options]\n"
             "options: -frames <n> (100)  -threads <n> (0 = one per cpu core)  -shade <smooth|normals>\n"
             "         -zoom <f> (1, smaller is closer)  -ppm <prefix>\n");
@@ -568,7 +568,7 @@ int main(int argc, char **argv) {
     bool use_llvmpipe = false;
     if (bench) {
         use_llvmpipe = strcmp(argv[2], "llvmpipe") == 0;
-        if (!use_llvmpipe && strcmp(argv[2], "dwrast") != 0) {
+        if (!use_llvmpipe && strcmp(argv[2], "openrast") != 0) {
             usage();
             return 2;
         }

@@ -47,7 +47,7 @@ def main():
             gl = f"{fields['gl_renderer'].strip(chr(34))}, OpenGL {fields['gl_version'].strip(chr(34))}"
 
     threads = sorted(threads_seen, key=int)
-    print('Median frame time in ms, DwRast / llvmpipe; the factor is how many times faster DwRast is.')
+    print('Median frame time in ms, OpenRast / llvmpipe; the factor is how many times faster OpenRast is.')
     print()
     for line in header + ([f'llvmpipe: {gl}'] if gl else []):
         print(f'- {line}')
@@ -69,7 +69,7 @@ def main():
         for model, size in rows:
             cells = []
             for t in threads:
-                ours = medians.get((model, size, zoom, shade, t, 'dwrast'))
+                ours = medians.get((model, size, zoom, shade, t, 'openrast'))
                 theirs = medians.get((model, size, zoom, shade, t, 'llvmpipe'))
                 if not ours or not theirs:
                     cells += ['–', '']

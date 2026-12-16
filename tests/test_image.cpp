@@ -15,7 +15,7 @@
 #include <vector>
 
 static std::string fixture_dir() {
-    return std::string(DWRAST_TEST_DATA_DIR) + "/images/";
+    return std::string(OPENRAST_TEST_DATA_DIR) + "/images/";
 }
 
 static std::vector<uint8_t> read_file(const std::string &path) {

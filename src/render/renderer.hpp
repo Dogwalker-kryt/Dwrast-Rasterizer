@@ -59,7 +59,7 @@ public:
      * @param clear_color when set fb gets cleared to it and db to infinity first, faster than clearing them
      *        yourself because every thread clears its own tiles. without it they keep what they have
      */
-    void render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
+    void render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                      const camera_t *camera, const render_settings_t *settings, const color_t *clear_color);
 
 private:

@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace dwrast::simd {
+namespace openrast::simd {
 
 /**
  * @brief inclusive pixel rectangle a triangle gets clamped to, the whole framebuffer or one tile of it
@@ -392,4 +392,4 @@ inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tr
     }
 }
 
-} // namespace dwrast::simd
+} // namespace openrast::simd

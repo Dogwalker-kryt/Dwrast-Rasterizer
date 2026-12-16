@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-using dwrast::simd::pixel_rect_t;
-using dwrast::simd::raster_triangle_t;
+using openrast::simd::pixel_rect_t;
+using openrast::simd::raster_triangle_t;
 
 namespace {
 
@@ -89,8 +89,8 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
     float x[3], y[3];
     raster_triangle_t<3> tri{};
     for (int k = 0; k < 3; ++k) {
-        x[k] = dwrast::simd::snap_to_subpixel(px[k]);
-        y[k] = dwrast::simd::snap_to_subpixel(py[k]);
+        x[k] = openrast::simd::snap_to_subpixel(px[k]);
+        y[k] = openrast::simd::snap_to_subpixel(py[k]);
         tri.x[k] = x[k];
         tri.y[k] = y[k];
         tri.z[k] = 0.5f;
@@ -100,9 +100,9 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
         tri.var[k][2] = v[k];
     }
 
-    const double area = dwrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
+    const double area = openrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
     pixel_rect_t bounds;
-    dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
+    openrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
 
     const char *what_names[3] = {"value", "d/dx", "d/dy"};
     const double h = 1e-3;
@@ -110,7 +110,7 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
         const float *values = varying == 0 ? u : v;
         for (int what = 0; what < 3; ++what) {
             buf.clear();
-            dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, derivative_probe_t{varying, what});
+            openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, derivative_probe_t{varying, what});
 
             int checked = 0;
             double worst = 0.0;
@@ -483,7 +483,7 @@ void test_obj_materials() {
 }
 
 void test_materials_load() {
-    const std::string path = std::string(DWRAST_TEST_DATA_DIR) + "/materials/scene.obj";
+    const std::string path = std::string(OPENRAST_TEST_DATA_DIR) + "/materials/scene.obj";
     obj_model model{};
     CHECK(obj_load(path.c_str(), &model), "materials: can't read %s", path.c_str());
 
@@ -518,10 +518,10 @@ void test_materials_load() {
     obj_free(&model);
 
     CHECK(find_file("").empty(), "find_file: empty path");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/MATERIALS/Textures/Wood.png") == std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures/wood.png",
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/MATERIALS/Textures/Wood.png") == std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures/wood.png",
           "find_file: case insensitive lookup failed");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures").empty(), "find_file: a directory isn't a file");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures/nothere.png").empty(), "find_file: found a missing file");
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures").empty(), "find_file: a directory isn't a file");
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures/nothere.png").empty(), "find_file: found a missing file");
 }
 
 // ---- mesh build ----

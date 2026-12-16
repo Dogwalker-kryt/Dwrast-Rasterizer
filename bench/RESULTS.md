@@ -1,25 +1,25 @@
-# DwRast vs. Mesa llvmpipe
+# OpenRast vs. Mesa llvmpipe
 
-How fast is DwRast compared with an established CPU rasterizer? The opponent is
+How fast is OpenRast compared with an established CPU rasterizer? The opponent is
 [llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html), the software OpenGL driver of Mesa: it JIT-compiles
 every shader and the fixed-function stages with LLVM into SIMD code, renders tiles on all cores and is what Linux
 falls back to without a GPU. It is not a toy, which makes it a good yardstick.
 
 ## Method
 
-`bench/compare_llvmpipe.cpp` loads a model once with DwRast's own loader and then either renders it with DwRast or
+`bench/compare_llvmpipe.cpp` loads a model once with OpenRast's own loader and then either renders it with OpenRast or
 uploads the very same data to OpenGL 3.3 (core profile, EGL without a window) and renders it with llvmpipe:
 
-- **Same input**: vertices, normals, colors and texture coordinates of DwRast's render mesh, the same model, view and
-  projection matrices and the same light. Textures get DwRast's own mip levels, so both filter the same texels.
+- **Same input**: vertices, normals, colors and texture coordinates of OpenRast's render mesh, the same model, view and
+  projection matrices and the same light. Textures get OpenRast's own mip levels, so both filter the same texels.
 - **Same work**: per-pixel Blinn-Phong with the same formula (`ambient + diffuse · n·l`, specular `(n·h)^32`),
   two-sided lighting, trilinear filtering, no back-face culling, depth test, no MSAA.
 - **Same buffers**: 8 bit RGBA color and a 32 bit float depth buffer, cleared every frame.
 - **Same loop**: 5 warmup frames, then the camera does one full turn around the model in 100 frames, like
   `-bench`. A frame is the time from clearing until the image is done (`glFinish()` for llvmpipe). Reading the image
-  back from OpenGL is not counted, although DwRast's image already is in memory the caller can read.
+  back from OpenGL is not counted, although OpenRast's image already is in memory the caller can read.
 - **Same threads**: with 1 thread llvmpipe runs with `LP_NUM_THREADS=0`, which does everything on the calling thread
-  like DwRast. With 4 threads both use 4 render threads; llvmpipe's vertex stage stays on the calling thread, that is
+  like OpenRast. With 4 threads both use 4 render threads; llvmpipe's vertex stage stays on the calling thread, that is
   how it works.
 - **Same image**: before timing, `compare_llvmpipe check` renders one frame with both and compares them. Over the
   pixels either of them drew, the colors differ by 0.05 to 0.3 of 255 on average and fewer than 0.05 % of the pixels
@@ -27,13 +27,13 @@ uploads the very same data to OpenGL 3.3 (core profile, EGL without a window) an
   mip levels. A lighting error of 1 % of full brightness already fails the check. CI runs it on every push.
 
 Flat shading is left out: it needs per-triangle data that a plain OpenGL draw call does not have, so llvmpipe would
-have to do extra work DwRast doesn't.
+have to do extra work OpenRast doesn't.
 
 Every configuration ran 3 times, alternating which renderer went first; the tables show the best median.
 
 ## Results
 
-Median frame time in ms, DwRast / llvmpipe; the factor is how many times faster DwRast is.
+Median frame time in ms, OpenRast / llvmpipe; the factor is how many times faster OpenRast is.
 
 - cpu: Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores
 - frames: 100 per camera turn, reps: 3
@@ -71,21 +71,21 @@ Median frame time in ms, DwRast / llvmpipe; the factor is how many times faster 
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | knot 100k | 102,400 | 1920 × 1080 | 9.9 / 35.8 | **3.6×** | 4.2 / 19.8 | **4.7×** |
 
-Largest difference between the runs of one configuration: 1.57× (dwrast, knot 100k, 1920 × 1080, 1 thread).
+Largest difference between the runs of one configuration: 1.57× (openrast, knot 100k, 1920 × 1080, 1 thread).
 
 ## What the numbers say
 
-- **DwRast is faster in 33 of the 34 configurations**, by 1.2× to 6.2×. In the last one, a textured close-up in
+- **OpenRast is faster in 33 of the 34 configurations**, by 1.2× to 6.2×. In the last one, a textured close-up in
   4K on one thread, both are level (1.0×, within 2 %; in an earlier run llvmpipe was the 2 % ahead).
 - **Many triangles: 2.2× to 6.2×.** llvmpipe runs its vertex stage (fetching, the vertex shader, clipping, triangle
   setup and binning) on the calling thread, only rasterizing and shading the pixels is spread over its render threads. With 4 threads the
-  100k triangle knot at 1000 × 500 only goes from 24.6 to 18.9 ms on llvmpipe, but from 7.5 to 3.6 ms on DwRast,
+  100k triangle knot at 1000 × 500 only goes from 24.6 to 18.9 ms on llvmpipe, but from 7.5 to 3.6 ms on OpenRast,
   which transforms and bins on all threads.
 - **Few triangles, many pixels: 1.2× to 1.7×.** Here both spend their time in the same per-pixel work and
   llvmpipe's JIT compiled shaders are good at it.
 - **Textures are the closest: 1.0× to 1.5×.** llvmpipe's texture sampler is fast, and trilinear sampling is the most
-  expensive part of DwRast's pixel work. That is the place to look for DwRast's next speedup.
-- **Threads**: DwRast gets 2× to 3.4× faster with 4 threads, the most where there are many pixels to shade
+  expensive part of OpenRast's pixel work. That is the place to look for OpenRast's next speedup.
+- **Threads**: OpenRast gets 2× to 3.4× faster with 4 threads, the most where there are many pixels to shade
   (textured close-up in 4K: 132.9 → 39.6 ms). Only the smallest job, the plain torus at 1000 × 500 that takes about
   a millisecond, gains just 1.4×.
 
@@ -93,10 +93,10 @@ Keep in mind:
 
 - This is one machine, a virtual one with 4 cores, and its timings are noisy: the runs of one configuration were
   up to 1.57× apart, which is why the tables show the best of three.
-- llvmpipe is a complete, conformant OpenGL implementation and pays for being general. DwRast does exactly this one
+- llvmpipe is a complete, conformant OpenGL implementation and pays for being general. OpenRast does exactly this one
   job: one mesh, one light, one shading model. The OpenGL calls themselves cost next to nothing here, a frame is
   one or two draw calls.
-- Both are compiled for the machine they run on: DwRast with `-march=native`, llvmpipe JIT-compiles for the CPU it
+- Both are compiled for the machine they run on: OpenRast with `-march=native`, llvmpipe JIT-compiles for the CPU it
   finds (here 256 bit AVX2).
 
 ## Run it yourself

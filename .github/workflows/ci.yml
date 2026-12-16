@@ -35,11 +35,11 @@ jobs:
           cmake -S . -B build -G Ninja
           cmake --build build
       - name: test
-        run: ./build/dwrast_tests
+        run: ./build/openrast_tests
       - name: render a model to ppm
         run: |
           python3 scripts/gen_test_models.py models/textured_torus.obj
-          ./build/dwrast_rasterizer -obj models/textured_torus.obj -z -ppm torus.ppm
+          ./build/openrast -obj models/textured_torus.obj -z -ppm torus.ppm
 
   sanitizers:
     name: address and undefined behavior sanitizers
@@ -54,7 +54,7 @@ jobs:
       - name: test
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: ./build-asan/dwrast_tests
+        run: ./build-asan/openrast_tests
 
   llvmpipe:
     name: same images as Mesa llvmpipe
@@ -65,7 +65,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri
       - name: build
         run: |
-          cmake -S . -B build-compare -G Ninja -DDWRAST_COMPARE=ON -DDWRAST_GTK=OFF
+          cmake -S . -B build-compare -G Ninja -DOPENRAST_COMPARE=ON -DOPENRAST_GTK=OFF
           cmake --build build-compare --target compare_llvmpipe
       # one frame of each test model drawn by both, fails when they differ by more than rounding and edge pixels
       - name: compare images

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks that DwRast and llvmpipe draw the same images, then times both on every configuration of
+# Checks that OpenRast and llvmpipe draw the same images, then times both on every configuration of
 # bench/RESULTS.md and writes $OUT/results.txt (one line per run) and $OUT/results.md (tables).
 #
 #   BIN      compare_llvmpipe binary       (build-compare/compare_llvmpipe)
@@ -62,8 +62,8 @@ for rep in $(seq 1 "$REPS"); do
         IFS='|' read -r zoom model size shade <<< "$config"
         for threads in $THREADS; do
             # alternate which one goes first, so neither always gets the cooler or the warmer machine
-            engines="dwrast llvmpipe"
-            [ $((rep % 2)) -eq 0 ] && engines="llvmpipe dwrast"
+            engines="openrast llvmpipe"
+            [ $((rep % 2)) -eq 0 ] && engines="llvmpipe openrast"
             for engine in $engines; do
                 # shellcheck disable=SC2086 # size is two words on purpose
                 "$BIN" bench "$engine" "$MODELS/$model.obj" $size -frames "$FRAMES" -threads "$threads" \

@@ -10,7 +10,7 @@
 #   make asan            address/UB sanitizer build into build-asan/
 #   make fuzz            libFuzzer targets (clang) into build-fuzz/, then runs FUZZER for FUZZ_TIME seconds
 #   make models          generate all test models into models/
-#   make compare         DwRast vs. Mesa llvmpipe (OpenGL on the CPU): image check, then frame times
+#   make compare         OpenRast vs. Mesa llvmpipe (OpenGL on the CPU): image check, then frame times
 #
 # variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..." FUZZER=image|model FUZZ_TIME=300
 
@@ -21,7 +21,7 @@ COMPARE_DIR ?= build-compare
 MODELS_DIR ?= models
 GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 
-BIN        := $(BUILD_DIR)/dwrast_rasterizer
+BIN        := $(BUILD_DIR)/openrast
 GEN_MODELS := scripts/gen_test_models.py
 ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj textured_torus.obj checker_plane.obj)
 
@@ -65,7 +65,7 @@ bench: build $(MODEL)
 	$(BIN) -obj $(MODEL) -z -bench $(FRAMES) $(SIZE_ARGS) $(ARGS)
 
 test: build
-	$(BUILD_DIR)/dwrast_tests
+	$(BUILD_DIR)/openrast_tests
 
 $(ASAN_DIR)/CMakeCache.txt:
 	cmake -S . -B $(ASAN_DIR) -G "$(GENERATOR)" \
@@ -76,11 +76,10 @@ $(ASAN_DIR)/CMakeCache.txt:
 asan: $(ASAN_DIR)/CMakeCache.txt
 	cmake --build $(ASAN_DIR)
 
-$(FUZZ_DIR)/CMakeCache.txt:
-	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G "$(GENERATOR)" -DDWRAST_FUZZERS=ON -DDWRAST_GTK=OFF
-
-# the corpus grows in build-fuzz/corpus-FUZZER and is kept between runs, crashes land in build-fuzz/
-fuzz: $(FUZZ_DIR)/CMakeCache.txt
+# the corpus grows in build-fuzz/corpus-FUZZER and is kept between runs, crashes land in build-fuzz/.
+# configures every time, so a build-fuzz/ from before a renamed option still gets the fuzzers turned on
+fuzz:
+	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G "$(GENERATOR)" -DOPENRAST_FUZZERS=ON -DOPENRAST_GTK=OFF
 	cmake --build $(FUZZ_DIR) --target fuzz_$(FUZZER)
 	python3 tests/fuzz/make_seeds.py $(FUZZ_DIR)/seeds
 	mkdir -p $(FUZZ_DIR)/corpus-$(FUZZER)
@@ -89,7 +88,7 @@ fuzz: $(FUZZ_DIR)/CMakeCache.txt
 
 # results in build-compare/results.txt (raw) and results.md, see bench/RESULTS.md. QUICK=1 runs a short subset
 compare:
-	cmake -S . -B $(COMPARE_DIR) -G "$(GENERATOR)" -DDWRAST_COMPARE=ON -DDWRAST_GTK=OFF
+	cmake -S . -B $(COMPARE_DIR) -G "$(GENERATOR)" -DOPENRAST_COMPARE=ON -DOPENRAST_GTK=OFF
 	cmake --build $(COMPARE_DIR) --target compare_llvmpipe
 	BIN=$(COMPARE_DIR)/compare_llvmpipe MODELS=$(MODELS_DIR) OUT=$(COMPARE_DIR) bench/run_compare.sh
 

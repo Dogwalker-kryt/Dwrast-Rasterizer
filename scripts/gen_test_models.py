@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generates test models for DwRast.
+Generates test models for OpenRast.
 
 usage: gen_test_models.py <out.obj> [<out.obj> ...]
 

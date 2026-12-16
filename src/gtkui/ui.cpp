@@ -29,11 +29,11 @@ void set_title(application_t *state, const char *status) {
     if (state->has_model) {
         char filter[48] = "";
         if (state->mesh.textured()) snprintf(filter, sizeof(filter), "  ·  %s", texture_filter_name(state->settings.filter));
-        snprintf(title, sizeof(title), "DwRast  ·  %s%s  ·  culling %s  ·  %s  ·  %zu tris",
+        snprintf(title, sizeof(title), "OpenRast  ·  %s%s  ·  culling %s  ·  %s  ·  %zu tris",
                  shade_mode_name(state->settings.shade), filter, state->settings.cull_backfaces ? "on" : "off",
                  status, state->mesh.triangle_count());
     } else {
-        snprintf(title, sizeof(title), "DwRast  ·  demo  ·  %s", status);
+        snprintf(title, sizeof(title), "OpenRast  ·  demo  ·  %s", status);
     }
     gtk_window_set_title(GTK_WINDOW(state->window_), title);
 }
@@ -67,12 +67,12 @@ void on_resize(GtkDrawingArea *area, const int width, const int height, gpointer
 
     if (state->frame_buffer_->width == static_cast<uint32_t>(width) && state->frame_buffer_->height == static_cast<uint32_t>(height)) return;
 
-    dwrast::destroy_FB2(state->frame_buffer_);
-    state->frame_buffer_ = dwrast::create_FB2(static_cast<size_t>(width), static_cast<size_t>(height));
+    openrast::destroy_FB2(state->frame_buffer_);
+    state->frame_buffer_ = openrast::create_FB2(static_cast<size_t>(width), static_cast<size_t>(height));
 
     if (state->depth_buffer) {
-        dwrast::destroy_DB(state->depth_buffer);
-        state->depth_buffer = dwrast::create_DB(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+        openrast::destroy_DB(state->depth_buffer);
+        state->depth_buffer = openrast::create_DB(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
     }
 
     state->width = static_cast<uint64_t>(width);

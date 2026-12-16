@@ -11,7 +11,7 @@
 #include <new>
 #include <stdexcept>
 
-namespace dwrast {
+namespace openrast {
 
 /**
  * @brief defines a pixel with x, y and color all stored as uint32_t

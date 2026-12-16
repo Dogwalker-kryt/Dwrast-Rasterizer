@@ -1,13 +1,13 @@
 #pragma once
 
-#include "rasterizer/dwrast_rasterizer.hpp"
+#include "rasterizer/openrast_rasterizer.hpp"
 #include "rasterizer/math/mat4.h"
 #include "obj_parser/obj_parser.h"
 #include "render/camera.hpp"
 #include "render/mesh.hpp"
 #include "render/renderer.hpp"
 #include "log.h"
-#if DWRAST_HAVE_GTK
+#if OPENRAST_HAVE_GTK
 #include <gtk/gtk.h>
 #endif
 #include <algorithm>
@@ -22,10 +22,10 @@
 constexpr float MESH_CREASE_ANGLE = 1.0471976f; // 60 deg
 
 struct application_t {
-    dwrast::FB2 *frame_buffer_ = nullptr;
-    dwrast::DB *depth_buffer = nullptr;
+    openrast::FB2 *frame_buffer_ = nullptr;
+    openrast::DB *depth_buffer = nullptr;
 
-#if DWRAST_HAVE_GTK
+#if OPENRAST_HAVE_GTK
     GtkApplication *gtk_app_ = nullptr;
     GtkWidget *window_ = nullptr;
     GtkWidget *area_ = nullptr;
@@ -70,12 +70,12 @@ struct application_t {
 
 inline void free_state(application_t *state) {
     if (state->frame_buffer_) {
-        dwrast::destroy_FB2(state->frame_buffer_);
+        openrast::destroy_FB2(state->frame_buffer_);
         state->frame_buffer_ = nullptr;
     }
 
     if (state->depth_buffer) {
-        dwrast::destroy_DB(state->depth_buffer);
+        openrast::destroy_DB(state->depth_buffer);
         state->depth_buffer = nullptr;
     }
 
@@ -166,7 +166,7 @@ inline bool load_model(application_t *state) {
 /**
  * @brief the built in demo, 4 flat triangles without depth
  */
-inline void draw_triangles(dwrast::FB2 *fb) {
+inline void draw_triangles(openrast::FB2 *fb) {
     vertex_t v0 = {{600.0f, 180.0f, 0.0f, 1.0f}, WHITE};
     vertex_t v0_1 = {{500.0f, 180.0f, 0.0f, 1.0f}, WHITE};
     vertex_t v1 = {{500.0f, 260.0f, 0.0f, 1.0f}, WHITE};
@@ -178,10 +178,10 @@ inline void draw_triangles(dwrast::FB2 *fb) {
     triangle_t tri3 = {master_point, v0_1, v0};
     triangle_t tri4 = {master_point, v2, v0};
 
-    dwrast::fill_triangle_avx2(fb, &tri3, RED);
-    dwrast::fill_triangle_avx2(fb, &tri1, WHITE);
-    dwrast::fill_triangle_avx2(fb, &tri2, GREEN);
-    dwrast::fill_triangle_avx2(fb, &tri4, BLUE);
+    openrast::fill_triangle_avx2(fb, &tri3, RED);
+    openrast::fill_triangle_avx2(fb, &tri1, WHITE);
+    openrast::fill_triangle_avx2(fb, &tri2, GREEN);
+    openrast::fill_triangle_avx2(fb, &tri4, BLUE);
 }
 
 /**
@@ -196,8 +196,8 @@ inline void rasterize_frame(application_t *state) {
         return;
     }
 
-    dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
-    if (state->depth_buffer) dwrast::clear_DB(state->depth_buffer, INFINITY);
+    openrast::clear_buf_FB2(state->frame_buffer_, BLACK);
+    if (state->depth_buffer) openrast::clear_DB(state->depth_buffer, INFINITY);
     draw_triangles(state->frame_buffer_);
 }
 
