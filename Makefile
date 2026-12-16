@@ -8,12 +8,14 @@
 #   make bench           headless benchmark of MODEL
 #   make test            build and run the unit tests
 #   make asan            address/UB sanitizer build into build-asan/
+#   make fuzz            libFuzzer targets (clang) into build-fuzz/, then runs FUZZER for FUZZ_TIME seconds
 #   make models          generate all test models into models/
 #
-# variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..."
+# variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..." FUZZER=image|model FUZZ_TIME=300
 
 BUILD_DIR  ?= build
 ASAN_DIR   ?= build-asan
+FUZZ_DIR   ?= build-fuzz
 MODELS_DIR ?= models
 GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 
@@ -21,13 +23,17 @@ BIN        := $(BUILD_DIR)/dwrast_rasterizer
 GEN_MODELS := scripts/gen_test_models.py
 ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj textured_torus.obj checker_plane.obj)
 
+FUZZER    ?= image
+FUZZ_TIME ?= 300
+
 MODEL  ?= $(MODELS_DIR)/knot_100k.obj
 FRAMES ?= 200
 SIZE_ARGS = $(if $(W),-w $(W)) $(if $(H),-h $(H))
 
-ASAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
+# float-cast-overflow is not part of gcc's undefined, nan or huge floats converted to integers are undefined too
+ASAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g
 
-.PHONY: all build clean rebuild gtk bench test asan models help
+.PHONY: all build clean rebuild gtk bench test asan fuzz models help
 
 all: build
 
@@ -39,7 +45,7 @@ build: $(BUILD_DIR)/CMakeCache.txt
 	cmake --build $(BUILD_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ASAN_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR)
 
 rebuild: clean
 	$(MAKE) build
@@ -68,5 +74,16 @@ $(ASAN_DIR)/CMakeCache.txt:
 asan: $(ASAN_DIR)/CMakeCache.txt
 	cmake --build $(ASAN_DIR)
 
+$(FUZZ_DIR)/CMakeCache.txt:
+	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G "$(GENERATOR)" -DDWRAST_FUZZERS=ON -DDWRAST_GTK=OFF
+
+# the corpus grows in build-fuzz/corpus-FUZZER and is kept between runs, crashes land in build-fuzz/
+fuzz: $(FUZZ_DIR)/CMakeCache.txt
+	cmake --build $(FUZZ_DIR) --target fuzz_$(FUZZER)
+	python3 tests/fuzz/make_seeds.py $(FUZZ_DIR)/seeds
+	mkdir -p $(FUZZ_DIR)/corpus-$(FUZZER)
+	$(FUZZ_DIR)/fuzz_$(FUZZER) $(FUZZ_DIR)/corpus-$(FUZZER) $(FUZZ_DIR)/seeds/$(FUZZER) \
+		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=3000 -timeout=20 -artifact_prefix=$(FUZZ_DIR)/ $(ARGS)
+
 help:
-	@sed -n '1,14p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,15p' Makefile | sed 's/^# \{0,1\}//'

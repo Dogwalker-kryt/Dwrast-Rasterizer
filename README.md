@@ -31,7 +31,7 @@ JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are no
 - Linux
 - CMake 3.20 or newer
 - Ninja
-- A C++17-capable compiler, such as GCC or Clang
+- A C++17-capable compiler: GCC or Clang
 - A CPU with AVX2 and FMA3 support
 - Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
   leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
@@ -71,6 +71,7 @@ Useful `make` targets:
 | `make test` | Build and run the unit tests (`build/dwrast_tests`). |
 | `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus and a checkerboard plane) into `models/`. |
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
+| `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -165,6 +166,16 @@ The tests check, among other things, that randomly jittered triangle grids and f
 
 For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`).
 
+### Fuzzing
+
+Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling, from near and far. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
+
+```sh
+make fuzz FUZZER=model FUZZ_TIME=600
+```
+
+The seeds come from the test data (`tests/fuzz/make_seeds.py`), what the fuzzer learns stays in `build-fuzz/corpus-<name>/` for the next run, and inputs that crash are written to `build-fuzz/`. Fixed so far: a face index of `-9223372036854775808` overflowed when it was negated, and coordinates or colors near the float limit made NaN colors that were converted to integers.
+
 ## Project layout
 
 ```text
@@ -177,6 +188,7 @@ tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
 ├── test_image.cpp                  # Image decoder tests
 ├── test_texture.cpp                # Texture, sampler and material tests
+├── fuzz/                           # libFuzzer targets (make fuzz) and their seeds
 └── data/                           # Test images and materials
 src/
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark

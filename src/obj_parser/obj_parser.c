@@ -66,9 +66,13 @@ static bool resolve_index(const long raw, const size_t count, uint32_t *out) {
         return true;
     }
 
-    if (raw < 0 && (size_t)(-raw) <= count) {
-        *out = (uint32_t)(count - (size_t)(-raw));
-        return true;
+    if (raw < 0) {
+        // negated in unsigned, -raw overflows for LONG_MIN
+        const size_t back = (size_t)0 - (size_t)raw;
+        if (back <= count) {
+            *out = (uint32_t)(count - back);
+            return true;
+        }
     }
 
     return false;

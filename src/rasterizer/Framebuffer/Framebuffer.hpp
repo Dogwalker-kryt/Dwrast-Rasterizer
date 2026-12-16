@@ -61,7 +61,7 @@ public:
 
     pixel_t set_pixel(const size_t x_, const size_t y_, const uint32_t color_) noexcept {
         pixels_[y_ * Width + x_] = color_;
-        return {x_, y_, color_};
+        return {static_cast<uint32_t>(x_), static_cast<uint32_t>(y_), color_};
     }
 
     uint32_t get_pixel_color(const size_t x_, const size_t y_) noexcept {
@@ -69,7 +69,7 @@ public:
     }
 
     pixel_t get_pixel(const size_t x_, const size_t y_) const noexcept {
-        return {x_, y_, pixels_[y_ * Width + x_]};
+        return {static_cast<uint32_t>(x_), static_cast<uint32_t>(y_), pixels_[y_ * Width + x_]};
     }
 
     bool write_ppm(const char *file_name) {

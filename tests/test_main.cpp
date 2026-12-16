@@ -4,6 +4,7 @@
  */
 
 #include "../src/rasterizer/simd/triangle_shaded_avx2.hpp"
+#include "../src/render/camera.hpp"
 #include "../src/render/mesh.hpp"
 #include "../src/render/renderer.hpp"
 #include "../src/render/shading.hpp"
@@ -13,6 +14,7 @@
 #include <memory>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -621,6 +623,52 @@ static void test_threads_match_single_textured() {
     CHECK(white_mismatched == 0, "threads: %d of %d uniform textured renders differ from the single threaded one", white_mismatched, cases);
 }
 
+/**
+ * @brief inputs the fuzzer found undefined behavior with (the asan build has ubsan, which reports it)
+ */
+static void test_hostile_input() {
+    // nan, -inf and inf colors: clamped like pack_rgb() does, nan becomes 0 instead of an undefined conversion
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const color_t color = rgb_to_color({nan, -INFINITY, INFINITY});
+    CHECK(color == 0xFF0000FFu, "hostile: rgb_to_color(nan, -inf, inf) is %08x, expected ff0000ff", color);
+
+    // face indexes at the ends of long: -LONG_MIN overflows, they have to be rejected like any index out of range
+    const char *triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    for (const char *face : {"f -9223372036854775808 1 2\n", "f 9223372036854775807 1 2\n", "f 1 2 -99999999999999999999\n"}) {
+        obj_model model{};
+        const std::string text = std::string(triangle) + face;
+        CHECK(!load_obj_text(text.c_str(), &model), "hostile: \"%.30s\" was accepted", face);
+        obj_free(&model);
+    }
+    obj_model ok{};
+    CHECK(load_obj_text((std::string(triangle) + "f -3 -2 -1\n").c_str(), &ok) && ok.face_count == 1, "hostile: negative indexes broke");
+    obj_free(&ok);
+
+    // the parser refuses nan and inf, but finite values near FLT_MAX overflow to inf in sums and give nan in the
+    // model matrix, the normals and the colors: such a model draws something or nothing, but never crashes
+    obj_model model{};
+    const char *text =
+        "v 0 0 0 3e38 0.5 1\nv 1 0 0 3e38 3e38 0\nv 0 1 0 -3e38 1 3e38\nv 3e38 3e38 0\nv -3e38 0 3e38\nv 0 0 -3e38\n"
+        "f 1 2 3\nf 1 2 4\nf 1 4 5\nf 2 3 6\nf 4 5 6\n";
+    CHECK(load_obj_text(text, &model), "hostile: the huge model did not parse");
+    mesh_t mesh;
+    CHECK(mesh_build(&model, nullptr, 1.0471976f, &mesh), "hostile: mesh_build failed");
+    obj_free(&model);
+    buffers_t buffers(64, 48);
+    renderer_t renderer(2);
+    const mat4f_t matrix = fit_model_matrix(&mesh);
+    for (int shade = 0; shade < SHADE_MODE_COUNT; ++shade) {
+        for (const float distance : {0.3f, 3.0f}) {
+            camera_t camera;
+            camera.distance = distance;
+            render_settings_t settings;
+            settings.shade = static_cast<shade_mode_t>(shade);
+            const color_t clear = 0xFF000000u;
+            renderer.render_mesh(buffers.fb, buffers.db, &mesh, &matrix, &camera, &settings, &clear);
+        }
+    }
+}
+
 int main() {
     printf("dwrast tests\n");
 
@@ -647,6 +695,7 @@ int main() {
     test_clipping_floor();
     test_threads_match_single();
     test_threads_match_single_textured();
+    test_hostile_input();
     run_image_tests();
     run_texture_tests();
 

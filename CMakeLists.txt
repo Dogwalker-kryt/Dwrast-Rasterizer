@@ -42,13 +42,19 @@ set(DWRAST_CORE_SOURCES
     src/image/image.cpp
 )
 
+# link time optimization where the compiler and linker can do it (clang needs lld or the gold plugin for it)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT DWRAST_LTO OUTPUT DWRAST_LTO_ERROR LANGUAGES C CXX)
+if(NOT DWRAST_LTO)
+    message(STATUS "link time optimization not available: ${DWRAST_LTO_ERROR}")
+endif()
+
 set(DWRAST_COMPILE_OPTIONS
     -Wall
     -Wextra
     -Wpedantic
     -O3
     -march=native
-    -flto
     -mavx2
     -mfma
 )
@@ -75,6 +81,7 @@ if(DWRAST_GTK)
 endif()
 
 target_compile_options(dwrast_rasterizer PRIVATE ${DWRAST_COMPILE_OPTIONS})
+set_property(TARGET dwrast_rasterizer PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
 
 enable_testing()
 
@@ -86,7 +93,21 @@ add_executable(dwrast_tests
 )
 
 target_compile_options(dwrast_tests PRIVATE ${DWRAST_COMPILE_OPTIONS})
+set_property(TARGET dwrast_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION ${DWRAST_LTO})
 target_link_libraries(dwrast_tests PRIVATE Threads::Threads)
 target_compile_definitions(dwrast_tests PRIVATE DWRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
 
 add_test(NAME dwrast_tests COMMAND dwrast_tests)
+
+# libFuzzer targets for the file parsers and the renderer, clang only: make fuzz builds them into build-fuzz/
+option(DWRAST_FUZZERS "Build the libFuzzer targets in tests/fuzz (needs clang)" OFF)
+if(DWRAST_FUZZERS)
+    set(DWRAST_FUZZ_FLAGS -fsanitize=fuzzer,address,undefined,float-cast-overflow
+                          -fno-sanitize-recover=undefined,float-cast-overflow -fno-omit-frame-pointer -g)
+    foreach(target fuzz_image fuzz_model)
+        add_executable(${target} tests/fuzz/${target}.cpp ${DWRAST_CORE_SOURCES})
+        target_compile_options(${target} PRIVATE ${DWRAST_FUZZ_FLAGS} -O1 -march=native -mavx2 -mfma)
+        target_link_options(${target} PRIVATE ${DWRAST_FUZZ_FLAGS})
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+    endforeach()
+endif()

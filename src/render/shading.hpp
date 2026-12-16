@@ -92,9 +92,14 @@ struct light8_t {
     }
 };
 
+/**
+ * @brief rgb in [0, 1] to packed ARGB, clamps and maps nan to 0 like pack_rgb() (std::clamp would let nan through,
+ *        and converting that to an integer is undefined)
+ */
 inline color_t rgb_to_color(const vec3f_t rgb) {
     const auto channel = [](const float v) {
-        return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const float c = v > 0.0f ? std::min(v, 1.0f) : 0.0f;
+        return static_cast<uint32_t>(c * 255.0f + 0.5f);
     };
     return 0xFF000000u | (channel(rgb.x) << 16) | (channel(rgb.y) << 8) | channel(rgb.z);
 }
