@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libegl-dev libgl-dev libegl-mesa0 libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri
       - name: build
         run: |
           cmake -S . -B build-compare -G Ninja -DDWRAST_COMPARE=ON -DDWRAST_GTK=OFF

@@ -24,7 +24,9 @@ QUICK=${QUICK:-0}
 CHECK_ONLY=${CHECK_ONLY:-0}
 
 mkdir -p "$OUT"
-for model in torus textured_torus knot_100k knot_400k; do
+needed="torus textured_torus knot_100k"
+[ "$CHECK_ONLY" = 1 ] || needed="$needed knot_400k"
+for model in $needed; do
     [ -f "$MODELS/$model.obj" ] || python3 "$here/../scripts/gen_test_models.py" "$MODELS/$model.obj"
 done
 

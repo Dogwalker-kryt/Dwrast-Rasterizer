@@ -82,7 +82,8 @@ def main():
     if spreads:
         worst, key = max(spreads)
         print(f'\nLargest difference between the runs of one configuration: {worst:.2f}× '
-              f'({key[5]}, {NAMES.get(key[0], key[0])}, {key[1]}, {key[4]} threads).')
+              f"({key[5]}, {NAMES.get(key[0], key[0])}, {key[1].replace('x', ' × ')}, "
+              f"{key[4]} thread{'' if key[4] == '1' else 's'}).")
 
 
 if __name__ == '__main__':

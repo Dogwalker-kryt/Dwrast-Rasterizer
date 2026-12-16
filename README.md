@@ -35,6 +35,7 @@ JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are no
 - A CPU with AVX2 and FMA3 support
 - Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
   leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
+- Optional, for `make compare`: the EGL and OpenGL headers and Mesa (`libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri`).
 
 On Debian or Ubuntu, install the build dependencies with:
 
@@ -64,7 +65,7 @@ Useful `make` targets:
 | Target | Description |
 | --- | --- |
 | `make` | Configure (if needed) and build into `build/`. |
-| `make clean` | Delete `build/` and `build-asan/`. |
+| `make clean` | Delete `build/` and the other `build-*` directories the targets below create. |
 | `make rebuild` | Clean, then build. |
 | `make gtk` | Open the real-time preview of `MODEL` with the depth buffer. |
 | `make bench` | Run the headless benchmark on `MODEL`. |
@@ -72,6 +73,7 @@ Useful `make` targets:
 | `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus and a checkerboard plane) into `models/`. |
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
 | `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
+| `make compare` | Render the test models with DwRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -156,13 +158,27 @@ Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 th
 
 Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
 
+### Compared with Mesa llvmpipe
+
+[llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) is Mesa's software OpenGL driver: it JIT-compiles shaders with LLVM and renders on all cores. `make compare` renders the same mesh with the same matrices, light, shading formula, buffers and texture mip levels with both, checks that the images match and times one camera turn. Median frame times on a 4-core virtual machine (Intel Xeon, 2.1 GHz), smooth shading, DwRast / llvmpipe:
+
+| Scene | Size | 1 thread | 4 threads |
+| --- | --- | --- | --- |
+| torus, 2.3k triangles | 1920 × 1080 | 4.2 / 6.8 ms (**1.6×**) | 2.1 / 3.5 ms (**1.7×**) |
+| textured torus, 4.1k triangles | 1920 × 1080 | 11.3 / 14.2 ms (**1.3×**) | 3.8 / 5.8 ms (**1.5×**) |
+| knot, 102k triangles | 1920 × 1080 | 13.7 / 41.1 ms (**3.0×**) | 5.4 / 26.4 ms (**4.9×**) |
+| knot, 410k triangles | 1920 × 1080 | 31.1 / 107.7 ms (**3.5×**) | 12.6 / 46.9 ms (**3.7×**) |
+| textured torus, close-up | 3840 × 2160 | 132.9 / 135.0 ms (**1.0×**) | 39.6 / 46.4 ms (**1.2×**) |
+
+DwRast is faster in 33 of the 34 configurations: by 2.2× to 6.2× on the big meshes, where llvmpipe transforms the vertices on one thread, and by 1.2× to 1.7× where the time goes into the pixels. In the last one, a textured close-up in 4K on one thread, both are level within 2 %; textures are where the two are closest. Method, all results and caveats: [bench/RESULTS.md](bench/RESULTS.md).
+
 ## Tests
 
 ```sh
 make test
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, and fuzzes both targets for a minute.
+GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute and checks that DwRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
 
@@ -181,6 +197,11 @@ The seeds come from the test data (`tests/fuzz/make_seeds.py`), what the fuzzer 
 ## Project layout
 
 ```text
+bench/
+├── compare_llvmpipe.cpp            # The same frames with DwRast and with Mesa llvmpipe: image check and timing
+├── run_compare.sh                  # Runs the check and every configuration of RESULTS.md (make compare)
+├── report.py                       # Turns the timings into the tables of RESULTS.md
+└── RESULTS.md                      # DwRast vs. llvmpipe: method and results
 scripts/
 ├── gen_test_models.py              # Generates the test OBJ models
 ├── gen_image_fixtures.py           # Generates the image decoder test files
