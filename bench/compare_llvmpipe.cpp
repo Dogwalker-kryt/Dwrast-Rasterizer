@@ -167,6 +167,26 @@ bool compile_shader(const GLuint program, const GLenum type, const std::string &
 }
 
 /**
+ * @brief the display of Mesa's software device. the plain surfaceless display can belong to a hardware driver, with
+ *        NVIDIA's installed EGL picks that one, so it's only the fallback for a Mesa that doesn't list the device
+ */
+EGLDisplay software_display(const PFNEGLGETPLATFORMDISPLAYEXTPROC get_platform_display) {
+    const auto query_devices = reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+    const auto query_device_string = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC>(eglGetProcAddress("eglQueryDeviceStringEXT"));
+    EGLDeviceEXT devices[32];
+    EGLint count = 0;
+    if (query_devices && query_device_string && query_devices(32, devices, &count)) {
+        for (EGLint i = 0; i < count; ++i) {
+            const char *extensions = query_device_string(devices[i], EGL_EXTENSIONS);
+            if (extensions && strstr(extensions, "EGL_MESA_device_software")) {
+                return get_platform_display(EGL_PLATFORM_DEVICE_EXT, devices[i], nullptr);
+            }
+        }
+    }
+    return get_platform_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+}
+
+/**
  * @brief creates a surfaceless OpenGL 3.3 core context on llvmpipe
  * @param threads llvmpipe's render threads, 0 = it renders on the calling thread
  */
@@ -180,10 +200,10 @@ bool llvmpipe_init(llvmpipe_t *gl, const unsigned threads) {
         fprintf(stderr, "EGL has no eglGetPlatformDisplayEXT, is Mesa's EGL installed?\n");
         return false;
     }
-    gl->display = get_platform_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+    gl->display = software_display(get_platform_display);
     EGLint major = 0, minor = 0;
     if (gl->display == EGL_NO_DISPLAY || !eglInitialize(gl->display, &major, &minor)) {
-        fprintf(stderr, "no surfaceless EGL display, is Mesa's EGL installed (libegl-mesa0)?\n");
+        fprintf(stderr, "no EGL display without a window, is Mesa's EGL installed (libegl-mesa0)?\n");
         return false;
     }
     if (!eglBindAPI(EGL_OPENGL_API)) return false;

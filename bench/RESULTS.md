@@ -73,6 +73,26 @@ Median frame time in ms, OpenRast / llvmpipe; the factor is how many times faste
 
 Largest difference between the runs of one configuration: 1.57× (openrast, knot 100k, 1920 × 1080, 1 thread).
 
+## A second machine
+
+The 1080p rows on an AMD Ryzen AI 9 HX 370 laptop (12 cores: 4 fast Zen 5 and 8 slower Zen 5c, llvmpipe with
+LLVM 20.1.2, 256 bits), median ms as above, best of 3 runs. The single thread runs are pinned to one fast core with
+`taskset`, otherwise the result depends on the core they land on.
+
+| Model | View | 1 thread | | 12 threads | |
+| --- | --- | ---: | ---: | ---: | ---: |
+| torus | default | 2.1 / 4.3 | **2.0×** | 0.6 / 1.2 | **2.1×** |
+| textured torus | default | 6.9 / 9.7 | **1.4×** | 1.2 / 2.3 | **1.9×** |
+| knot 100k | default | 6.3 / 20.8 | **3.3×** | 1.4 / 10.7 | **7.9×** |
+| knot 400k | default | 15.8 / 53.8 | **3.4×** | 3.4 / 26.1 | **7.7×** |
+| torus | close-up | 6.7 / 9.9 | **1.5×** | 1.2 / 2.2 | **1.8×** |
+| textured torus | close-up | 20.0 / 25.8 | **1.3×** | 3.0 / 4.1 | **1.4×** |
+| knot 100k | close-up | 10.9 / 29.7 | **2.7×** | 1.8 / 11.8 | **6.5×** |
+| knot 100k | normals shading | 5.5 / 17.9 | **3.3×** | 1.1 / 9.2 | **8.2×** |
+
+OpenRast is ahead in every row. With many triangles the lead grows with the number of threads, because llvmpipe's vertex
+stage stays on one of them. Textures are again the closest.
+
 ## What the numbers say
 
 - **OpenRast is faster in 33 of the 34 configurations**, by 1.2× to 6.2×. In the last one, a textured close-up in
@@ -91,7 +111,7 @@ Largest difference between the runs of one configuration: 1.57× (openrast, knot
 
 Keep in mind:
 
-- This is one machine, a virtual one with 4 cores, and its timings are noisy: the runs of one configuration were
+- The main tables are from one machine, a virtual one with 4 cores, and its timings are noisy: the runs of one configuration were
   up to 1.57× apart, which is why the tables show the best of three.
 - llvmpipe is a complete, conformant OpenGL implementation and pays for being general. OpenRast does exactly this one
   job: one mesh, one light, one shading model. The OpenGL calls themselves cost next to nothing here, a frame is

@@ -9,3 +9,4 @@ models/
 .cache/
 !tests/data/**/*.obj
 !tests/data/images/
+__pycache__/
