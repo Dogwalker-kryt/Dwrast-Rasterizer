@@ -10,7 +10,7 @@
  */
 struct image_t {
     uint32_t width = 0;
-    uint32_t heigth = 0;
+    uint32_t height = 0;
     std::vector<uint32_t> pixels;
 };
 

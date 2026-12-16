@@ -35,7 +35,7 @@ inline mat4f_t camera_view(const camera_t *camera) {
 }
 
 /**
- * @param aspect width / heigth
+ * @param aspect width / height
  */
 inline mat4f_t camera_projection(const camera_t *camera, const float aspect) {
     return mat4f_perspective(camera->fov_y, aspect, camera->near, camera->far);
@@ -58,16 +58,16 @@ inline void camera_zoom(camera_t *camera, const float factor) {
  * @brief slides target sideways so the point under the cursor follows the mouse
  * @param dx_pixels mouse movement to the right
  * @param dy_pixels mouse movement down
- * @param viewport_heigth in pixels
+ * @param viewport_height in pixels
  */
-inline void camera_pan(camera_t *camera, const float dx_pixels, const float dy_pixels, const float viewport_heigth) {
+inline void camera_pan(camera_t *camera, const float dx_pixels, const float dy_pixels, const float viewport_height) {
     const mat4f_t rotation = camera_rotation(camera);
 
     // rows of the view rotation are the camera axes in world space
     const vec3f_t right = {rotation.m[0][0], rotation.m[0][1], rotation.m[0][2]};
     const vec3f_t up = {rotation.m[1][0], rotation.m[1][1], rotation.m[1][2]};
 
-    const float world_per_pixel = 2.0f * camera->distance * std::tan(camera->fov_y * 0.5f) / std::max(viewport_heigth, 1.0f);
+    const float world_per_pixel = 2.0f * camera->distance * std::tan(camera->fov_y * 0.5f) / std::max(viewport_height, 1.0f);
     const float move_right = -dx_pixels * world_per_pixel;
     const float move_up = dy_pixels * world_per_pixel;
 
@@ -78,7 +78,7 @@ inline void camera_pan(camera_t *camera, const float dx_pixels, const float dy_p
 
 /**
  * @brief camera distance at which a sphere with radius 1 fits in the view, with a bit of margin
- * @param aspect width / heigth
+ * @param aspect width / height
  */
 inline float fit_camera_distance(const camera_t *camera, const float aspect) {
     const float half_fov_y = camera->fov_y * 0.5f;

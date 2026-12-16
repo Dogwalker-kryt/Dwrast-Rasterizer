@@ -73,7 +73,7 @@ struct light8_t {
           ambient(_mm256_set1_ps(light.ambient)), diffuse(_mm256_set1_ps(light.diffuse)), specular(_mm256_set1_ps(light.specular)) {}
 
     /**
-     * @brief light_terms_scalar() for 8 interpolated normals, they dont have to be unit length
+     * @brief light_terms_scalar() for 8 interpolated normals, they don't have to be unit length
      */
     __always_inline void terms(const __m256 nx, const __m256 ny, const __m256 nz, __m256 *intensity, __m256 *highlight) const {
         const __m256 zero = _mm256_setzero_ps();
@@ -92,9 +92,14 @@ struct light8_t {
     }
 };
 
+/**
+ * @brief rgb in [0, 1] to packed ARGB, clamps and maps nan to 0 like pack_rgb() (std::clamp would let nan through,
+ *        and converting that to an integer is undefined)
+ */
 inline color_t rgb_to_color(const vec3f_t rgb) {
     const auto channel = [](const float v) {
-        return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const float c = v > 0.0f ? std::min(v, 1.0f) : 0.0f;
+        return static_cast<uint32_t>(c * 255.0f + 0.5f);
     };
     return 0xFF000000u | (channel(rgb.x) << 16) | (channel(rgb.y) << 8) | channel(rgb.z);
 }

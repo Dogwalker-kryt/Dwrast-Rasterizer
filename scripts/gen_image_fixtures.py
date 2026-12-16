@@ -307,7 +307,7 @@ def tga_fixtures():
         tag = "top" if top_down else "bottom"
         desc = 0x20 if top_down else 0
         pixels = [bytes((color(x, y)[2], color(x, y)[1], color(x, y)[0])) for y in rows(top_down) for x in range(W)]
-        save("rgb24_%s.tga" % tag, header(2, 24, desc, id_text=b"dwrast") + b"".join(pixels), W, H, expected)
+        save("rgb24_%s.tga" % tag, header(2, 24, desc, id_text=b"openrast") + b"".join(pixels), W, H, expected)
         save("rgb24_rle_%s.tga" % tag, header(10, 24, desc) + rle(pixels, 3), W, H, expected)
 
     # 32 bit with alpha, top down
@@ -394,7 +394,7 @@ def muldiv255(a, b):
 
 
 def jpeg_fixtures():
-    work = tempfile.mkdtemp(prefix="dwrast_jpeg_")
+    work = tempfile.mkdtemp(prefix="openrast_jpeg_")
     try:
         tool = build_jpeg_tool(work)
 

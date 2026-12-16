@@ -8,26 +8,34 @@
 #   make bench           headless benchmark of MODEL
 #   make test            build and run the unit tests
 #   make asan            address/UB sanitizer build into build-asan/
+#   make fuzz            libFuzzer targets (clang) into build-fuzz/, then runs FUZZER for FUZZ_TIME seconds
 #   make models          generate all test models into models/
+#   make compare         OpenRast vs. Mesa llvmpipe (OpenGL on the CPU): image check, then frame times
 #
-# variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..."
+# variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..." FUZZER=image|model FUZZ_TIME=300
 
 BUILD_DIR  ?= build
 ASAN_DIR   ?= build-asan
+FUZZ_DIR   ?= build-fuzz
+COMPARE_DIR ?= build-compare
 MODELS_DIR ?= models
 GENERATOR  ?= $(if $(shell command -v ninja 2>/dev/null),Ninja,Unix Makefiles)
 
-BIN        := $(BUILD_DIR)/dwrast_rasterizer
+BIN        := $(BUILD_DIR)/openrast
 GEN_MODELS := scripts/gen_test_models.py
 ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj textured_torus.obj checker_plane.obj)
+
+FUZZER    ?= image
+FUZZ_TIME ?= 300
 
 MODEL  ?= $(MODELS_DIR)/knot_100k.obj
 FRAMES ?= 200
 SIZE_ARGS = $(if $(W),-w $(W)) $(if $(H),-h $(H))
 
-ASAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
+# float-cast-overflow is not part of gcc's undefined, nan or huge floats converted to integers are undefined too
+ASAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g
 
-.PHONY: all build clean rebuild gtk bench test asan models help
+.PHONY: all build clean rebuild gtk bench test asan fuzz compare models help
 
 all: build
 
@@ -39,7 +47,7 @@ build: $(BUILD_DIR)/CMakeCache.txt
 	cmake --build $(BUILD_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ASAN_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR) $(COMPARE_DIR)
 
 rebuild: clean
 	$(MAKE) build
@@ -57,7 +65,7 @@ bench: build $(MODEL)
 	$(BIN) -obj $(MODEL) -z -bench $(FRAMES) $(SIZE_ARGS) $(ARGS)
 
 test: build
-	$(BUILD_DIR)/dwrast_tests
+	$(BUILD_DIR)/openrast_tests
 
 $(ASAN_DIR)/CMakeCache.txt:
 	cmake -S . -B $(ASAN_DIR) -G "$(GENERATOR)" \
@@ -68,5 +76,21 @@ $(ASAN_DIR)/CMakeCache.txt:
 asan: $(ASAN_DIR)/CMakeCache.txt
 	cmake --build $(ASAN_DIR)
 
+# the corpus grows in build-fuzz/corpus-FUZZER and is kept between runs, crashes land in build-fuzz/.
+# configures every time, so a build-fuzz/ from before a renamed option still gets the fuzzers turned on
+fuzz:
+	CC=clang CXX=clang++ cmake -S . -B $(FUZZ_DIR) -G "$(GENERATOR)" -DOPENRAST_FUZZERS=ON -DOPENRAST_GTK=OFF
+	cmake --build $(FUZZ_DIR) --target fuzz_$(FUZZER)
+	python3 tests/fuzz/make_seeds.py $(FUZZ_DIR)/seeds
+	mkdir -p $(FUZZ_DIR)/corpus-$(FUZZER)
+	$(FUZZ_DIR)/fuzz_$(FUZZER) $(FUZZ_DIR)/corpus-$(FUZZER) $(FUZZ_DIR)/seeds/$(FUZZER) \
+		-max_total_time=$(FUZZ_TIME) -rss_limit_mb=3000 -timeout=20 -artifact_prefix=$(FUZZ_DIR)/ $(ARGS)
+
+# results in build-compare/results.txt (raw) and results.md, see bench/RESULTS.md. QUICK=1 runs a short subset
+compare:
+	cmake -S . -B $(COMPARE_DIR) -G "$(GENERATOR)" -DOPENRAST_COMPARE=ON -DOPENRAST_GTK=OFF
+	cmake --build $(COMPARE_DIR) --target compare_llvmpipe
+	BIN=$(COMPARE_DIR)/compare_llvmpipe MODELS=$(MODELS_DIR) OUT=$(COMPARE_DIR) bench/run_compare.sh
+
 help:
-	@sed -n '1,14p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,16p' Makefile | sed 's/^# \{0,1\}//'

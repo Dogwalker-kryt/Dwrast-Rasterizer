@@ -16,8 +16,8 @@
 #include <string>
 #include <vector>
 
-using dwrast::simd::pixel_rect_t;
-using dwrast::simd::raster_triangle_t;
+using openrast::simd::pixel_rect_t;
+using openrast::simd::raster_triangle_t;
 
 namespace {
 
@@ -42,7 +42,7 @@ image_t random_image(const uint32_t w, const uint32_t h, const uint32_t seed) {
     std::mt19937 rng(seed);
     image_t image;
     image.width = w;
-    image.heigth = h;
+    image.height = h;
     image.pixels.resize(static_cast<size_t>(w) * h);
     for (uint32_t &p : image.pixels) p = rng();
     return image;
@@ -89,8 +89,8 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
     float x[3], y[3];
     raster_triangle_t<3> tri{};
     for (int k = 0; k < 3; ++k) {
-        x[k] = dwrast::simd::snap_to_subpixel(px[k]);
-        y[k] = dwrast::simd::snap_to_subpixel(py[k]);
+        x[k] = openrast::simd::snap_to_subpixel(px[k]);
+        y[k] = openrast::simd::snap_to_subpixel(py[k]);
         tri.x[k] = x[k];
         tri.y[k] = y[k];
         tri.z[k] = 0.5f;
@@ -100,9 +100,9 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
         tri.var[k][2] = v[k];
     }
 
-    const double area = dwrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
+    const double area = openrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
     pixel_rect_t bounds;
-    dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
+    openrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
 
     const char *what_names[3] = {"value", "d/dx", "d/dy"};
     const double h = 1e-3;
@@ -110,7 +110,7 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
         const float *values = varying == 0 ? u : v;
         for (int what = 0; what < 3; ++what) {
             buf.clear();
-            dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, derivative_probe_t{varying, what});
+            openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, derivative_probe_t{varying, what});
 
             int checked = 0;
             double worst = 0.0;
@@ -162,7 +162,7 @@ void test_fast_log2() {
 void test_lod() {
     texture_t t;
     t.width = 256;
-    t.heigth = 128;
+    t.height = 128;
 
     struct lod_case_t {
         float dudx, dvdx, dudy, dvdy;
@@ -173,7 +173,7 @@ void test_lod() {
         {4.0f / 256, 0.0f, 0.0f, 1.0f / 128, 2.0},        // 4 texels per pixel along x
         {1.0f / 256, 0.0f, 0.0f, 8.0f / 128, 3.0},        // the axis with more texels counts
         {3.0f / 256, 4.0f / 128, 0.0f, 0.0f, std::log2(5.0)}, // 3 and 4 texels diagonally are 5
-        {-2.0f / 256, 0.0f, 0.0f, -2.0f / 128, 1.0},      // the direction doesnt matter
+        {-2.0f / 256, 0.0f, 0.0f, -2.0f / 128, 1.0},      // the direction doesn't matter
         {0.5f / 256, 0.0f, 0.0f, 0.25f / 128, -1.0},      // magnified
         {0.0f, 1.0f / 128, 1.0f / 256, 0.0f, 0.0},        // texture turned by 90 degrees
         {0.0f, 0.0f, 0.0f, 0.0f, -1000.0},                // no change at all, far below level 0
@@ -229,18 +229,18 @@ void test_mip_levels() {
         const texture_t t = texture_build(image);
 
         CHECK(t.levels == size.levels, "mips %ux%u: %d levels, expected %d", size.w, size.h, t.levels, size.levels);
-        CHECK(t.width == size.w && t.heigth == size.h, "mips %ux%u: size %ux%u", size.w, size.h, t.width, t.heigth);
-        CHECK(std::equal(image.pixels.begin(), image.pixels.end(), t.texels.begin()), "mips %ux%u: level 0 isnt the image", size.w, size.h);
+        CHECK(t.width == size.w && t.height == size.h, "mips %ux%u: size %ux%u", size.w, size.h, t.width, t.height);
+        CHECK(std::equal(image.pixels.begin(), image.pixels.end(), t.texels.begin()), "mips %ux%u: level 0 isn't the image", size.w, size.h);
 
         size_t offset = 0;
         int wrong = 0;
         for (int level = 0; level < t.levels; ++level) {
             const uint32_t lw = level == 0 ? size.w : std::max(1, t.level_width[level - 1] / 2);
-            const uint32_t lh = level == 0 ? size.h : std::max(1, t.level_heigth[level - 1] / 2);
-            CHECK(t.level_width[level] == static_cast<int32_t>(lw) && t.level_heigth[level] == static_cast<int32_t>(lh) &&
+            const uint32_t lh = level == 0 ? size.h : std::max(1, t.level_height[level - 1] / 2);
+            CHECK(t.level_width[level] == static_cast<int32_t>(lw) && t.level_height[level] == static_cast<int32_t>(lh) &&
                       t.level_offset[level] == static_cast<int32_t>(offset),
                   "mips %ux%u: level %d is %dx%d at %d, expected %ux%u at %zu", size.w, size.h, level, t.level_width[level],
-                  t.level_heigth[level], t.level_offset[level], lw, lh, offset);
+                  t.level_height[level], t.level_offset[level], lw, lh, offset);
             offset += static_cast<size_t>(lw) * lh;
             if (level == 0) continue;
 
@@ -248,7 +248,7 @@ void test_mip_levels() {
             const uint32_t *src = &t.texels[static_cast<size_t>(t.level_offset[level - 1])];
             const uint32_t *dst = &t.texels[static_cast<size_t>(t.level_offset[level])];
             const uint32_t sw = static_cast<uint32_t>(t.level_width[level - 1]);
-            const uint32_t sh = static_cast<uint32_t>(t.level_heigth[level - 1]);
+            const uint32_t sh = static_cast<uint32_t>(t.level_height[level - 1]);
             for (uint32_t y = 0; y < lh; ++y) {
                 for (uint32_t x = 0; x < lw; ++x) {
                     for (int c = 0; c < 4; ++c) {
@@ -268,7 +268,7 @@ void test_mip_levels() {
     // white last column: the old 2 x 2 average dropped it
     image_t edge;
     edge.width = 5;
-    edge.heigth = 1;
+    edge.height = 1;
     edge.pixels = {0, 0, 0, 0, 0xFFFFFFFFu};
     const texture_t t = texture_build(edge);
     CHECK(t.texels[6] == 0x66666666u, "mips: texel covering the white column is %08x, expected 66666666", t.texels[6]);
@@ -280,7 +280,7 @@ void test_mip_levels() {
 
     image_t wide;
     wide.width = 16384;
-    wide.heigth = 1;
+    wide.height = 1;
     wide.pixels.assign(16384, 0xFF102030u);
     const texture_t big = texture_build(wide);
     CHECK(big.levels == 15 && big.level_width[14] == 1 && big.texels.back() == 0xFF102030u,
@@ -294,7 +294,7 @@ void test_mip_levels() {
  */
 double reference_bilinear(const texture_t &t, const int level, const double u, const double v, const int c) {
     const int w = t.level_width[level];
-    const int h = t.level_heigth[level];
+    const int h = t.level_height[level];
     const uint32_t *texels = &t.texels[static_cast<size_t>(t.level_offset[level])];
     const double x = u * w - 0.5;
     const double y = v * h - 0.5;
@@ -391,13 +391,13 @@ void test_samplers() {
 void test_level_lookup() {
     image_t image;
     image.width = 512;
-    image.heigth = 2;
+    image.height = 2;
     image.pixels.assign(1024, 0);
     texture_t t = texture_build(image);
     CHECK(t.levels == 10, "level lookup: %d levels", t.levels);
     for (int level = 0; level < t.levels; ++level) {
         const uint32_t gray = 20u * static_cast<uint32_t>(level);
-        const size_t count = static_cast<size_t>(t.level_width[level]) * t.level_heigth[level];
+        const size_t count = static_cast<size_t>(t.level_width[level]) * t.level_height[level];
         std::fill_n(t.texels.begin() + t.level_offset[level], count, 0xFF000000u | gray << 16 | gray << 8 | gray);
     }
 
@@ -483,9 +483,9 @@ void test_obj_materials() {
 }
 
 void test_materials_load() {
-    const std::string path = std::string(DWRAST_TEST_DATA_DIR) + "/materials/scene.obj";
+    const std::string path = std::string(OPENRAST_TEST_DATA_DIR) + "/materials/scene.obj";
     obj_model model{};
-    CHECK(obj_load(path.c_str(), &model), "materials: cant read %s", path.c_str());
+    CHECK(obj_load(path.c_str(), &model), "materials: can't read %s", path.c_str());
 
     material_library_t library;
     std::vector<std::string> warnings;
@@ -499,9 +499,9 @@ void test_materials_load() {
         CHECK(m[1].image == 0, "materials: shared has image %d, should reuse the one of wood", m[1].image);
         CHECK(m[2].image == -1 && m[3].image == -1 && m[5].image == -1, "materials: images %d %d %d for missing ones", m[2].image, m[3].image, m[5].image);
         CHECK(m[4].image == -1 && m[4].diffuse.x == 0.2f && m[4].diffuse.z == 0.6f, "materials: plain is wrong");
-        CHECK(m[3].diffuse.x == 1.0f && m[3].diffuse.y == 1.0f, "materials: undefined material isnt white");
+        CHECK(m[3].diffuse.x == 1.0f && m[3].diffuse.y == 1.0f, "materials: undefined material isn't white");
     }
-    CHECK(library.images.size() == 1 && library.images[0].width == 37 && library.images[0].heigth == 23,
+    CHECK(library.images.size() == 1 && library.images[0].width == 37 && library.images[0].height == 23,
           "materials: %zu images", library.images.size());
 
     CHECK(warnings.size() == 4, "materials: %zu warnings", warnings.size());
@@ -518,10 +518,10 @@ void test_materials_load() {
     obj_free(&model);
 
     CHECK(find_file("").empty(), "find_file: empty path");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/MATERIALS/Textures/Wood.png") == std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures/wood.png",
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/MATERIALS/Textures/Wood.png") == std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures/wood.png",
           "find_file: case insensitive lookup failed");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures").empty(), "find_file: a directory isnt a file");
-    CHECK(find_file(std::string(DWRAST_TEST_DATA_DIR) + "/materials/textures/nothere.png").empty(), "find_file: found a missing file");
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures").empty(), "find_file: a directory isn't a file");
+    CHECK(find_file(std::string(OPENRAST_TEST_DATA_DIR) + "/materials/textures/nothere.png").empty(), "find_file: found a missing file");
 }
 
 // ---- mesh build ----
@@ -554,12 +554,12 @@ void test_mesh_materials() {
     CHECK(mesh_build(&model, &library, CREASE, &mesh), "mesh materials: build failed");
     CHECK(mesh.textured() && mesh.textures.size() == 3 && mesh.uvs.size() == mesh.vertex_count(), "mesh materials: not textured");
     // 4 per quad, the shared edges split, plus 3 for the triangle without uvs (they are (0, 0), unlike the quad corners)
-    CHECK(mesh.vertex_count() == 15, "mesh materials: %zu vertexes, expected 15", mesh.vertex_count());
+    CHECK(mesh.vertex_count() == 15, "mesh materials: %zu vertices, expected 15", mesh.vertex_count());
     const std::vector<uint32_t> textures = {2, 2, 1, 1, 0, 0, 2};
     CHECK(mesh.triangle_textures == textures, "mesh materials: wrong textures per triangle");
     // textures[i + 1] is images[i]
     CHECK(mesh.textures[1].width == 4 && mesh.textures[2].width == 8 && mesh.textures[0].width == 1, "mesh materials: textures in the wrong order");
-    CHECK(!mesh.uniform_color, "mesh materials: the colors differ, cant be uniform");
+    CHECK(!mesh.uniform_color, "mesh materials: the colors differ, can't be uniform");
 
     int wrong = 0;
     for (size_t t = 0; t < mesh.triangle_count(); ++t) {
@@ -592,15 +592,15 @@ void test_mesh_materials() {
     CHECK(mesh_build(&model, &library, CREASE, &plain), "mesh materials: plain build failed");
     CHECK(!plain.textured() && plain.uvs.empty() && plain.triangle_textures.empty(), "mesh materials: textured without images");
     // still split by material (their colors differ), the triangle without uvs now shares the corners of the left quad
-    CHECK(plain.vertex_count() == 12, "mesh materials: %zu vertexes without textures, expected 12", plain.vertex_count());
+    CHECK(plain.vertex_count() == 12, "mesh materials: %zu vertices without textures, expected 12", plain.vertex_count());
 
     // an image number past the images of the library is like no image
     library.materials[1].image = 5;
     mesh_t bad_image;
     CHECK(mesh_build(&model, &library, CREASE, &bad_image), "mesh materials: bad image build failed");
-    CHECK(!bad_image.textured(), "mesh materials: textured by an image that doesnt exist");
+    CHECK(!bad_image.textured(), "mesh materials: textured by an image that doesn't exist");
 
-    // a library with fewer materials than the model names cant crash, the rest is like no material
+    // a library with fewer materials than the model names can't crash, the rest is like no material
     library.materials.resize(1);
     mesh_t short_library;
     CHECK(mesh_build(&model, &library, CREASE, &short_library), "mesh materials: short library build failed");
@@ -628,7 +628,7 @@ void test_texture_orientation(const int uv_shift) {
     library.materials[0].image = 0;
     image_t image;
     image.width = 2;
-    image.heigth = 2;
+    image.height = 2;
     image.pixels = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu}; // red green / blue white
     library.images.push_back(image);
 
@@ -696,7 +696,7 @@ void test_filters_differ() {
     library.materials[0].image = 0;
     image_t board;
     board.width = 64;
-    board.heigth = 64;
+    board.height = 64;
     for (uint32_t i = 0; i < 64 * 64; ++i) board.pixels.push_back((i / 64 + i % 64) % 2 ? 0xFFFFFFFFu : 0xFF000000u);
     library.images.push_back(board);
     mesh_t mesh;
@@ -747,7 +747,7 @@ void test_filters_differ() {
 
 /**
  * @brief a triangle reaching from right in front of the camera far into the scene. with the near plane at 0.5 the
- *        clipper cuts off its front, at 0.01 it is drawn whole. x, y and w dont depend on the near plane, so where
+ *        clipper cuts off its front, at 0.01 it is drawn whole. x, y and w don't depend on the near plane, so where
  *        both draw, every varying has to come out the same: the clipped corners must carry them like the real ones
  */
 void test_clipped_varyings() {

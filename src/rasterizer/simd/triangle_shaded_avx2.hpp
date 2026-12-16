@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <type_traits>
 
-namespace dwrast::simd {
+namespace openrast::simd {
 
 /**
  * @brief inclusive pixel rectangle a triangle gets clamped to, the whole framebuffer or one tile of it
@@ -94,7 +94,7 @@ __always_inline void setup_edges(const __m128 x, const __m128 y, edge_setup_t &o
 
     // screen y points down, so for a positive area triangle the left edges go up and the top edge goes right.
     // a pixel center exactly on an edge belongs to the triangle only for top left edges, together with exact
-    // edge values that gives every pixel to exactly one triangle, also on vertexes shared by many triangles
+    // edge values that gives every pixel to exactly one triangle, also on vertices shared by many triangles
     const __m128 top_left = _mm_or_ps(_mm_cmplt_ps(dy, zero), _mm_and_ps(_mm_cmpeq_ps(dy, zero), _mm_cmpgt_ps(dx, zero)));
 
     _mm_store_ps(out.ax, x);
@@ -190,7 +190,7 @@ __always_inline float max_lane(__m128 v) {
 }
 
 /**
- * @brief clamps v to [lo, hi] before converting, so huge coordinates cant overflow the int
+ * @brief clamps v to [lo, hi] before converting, so huge coordinates can't overflow the int
  */
 __always_inline int32_t clamp_to_int(const float v, const int32_t lo, const int32_t hi) {
     return static_cast<int32_t>(std::min(std::max(v, static_cast<float>(lo)), static_cast<float>(hi)));
@@ -259,7 +259,7 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
     // and b1 = ev20 * weight1 * w differentiates to w * (weight1 * d ev20 - b1 * d(1 / w)), the same for b2 and ev01
     constexpr int D = shader_derivatives<Shader>::count;
     constexpr int DF = shader_derivatives<Shader>::first;
-    static_assert(D == 0 || (DF >= 0 && DF + D <= N), "derivatives of varyings the shader doesnt have");
+    static_assert(D == 0 || (DF >= 0 && DF + D <= N), "derivatives of varyings the shader doesn't have");
 
     const float dev20_dx = -edges.dy[2];
     const float dev20_dy = edges.dx[2];
@@ -368,7 +368,7 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
  * @param shader __m256i shade(const __m256 *varyings) const, returns 8 packed ARGB colors.
  *        it only runs for pixels that passed the depth test
  * @note the edge functions are computed exactly (in float for small triangles, in double for big ones), so
- *       the top left rule works: triangles sharing edges or vertexes never leave a gap or draw a pixel twice
+ *       the top left rule works: triangles sharing edges or vertices never leave a gap or draw a pixel twice
  * @note the result of a pixel never depends on bounds, so splitting the screen into tiles gives the same image
  */
 template <int N, typename Shader>
@@ -392,4 +392,4 @@ inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tr
     }
 }
 
-} // namespace dwrast::simd
+} // namespace openrast::simd

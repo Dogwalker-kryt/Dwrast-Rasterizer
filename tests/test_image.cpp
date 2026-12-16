@@ -15,7 +15,7 @@
 #include <vector>
 
 static std::string fixture_dir() {
-    return std::string(DWRAST_TEST_DATA_DIR) + "/images/";
+    return std::string(OPENRAST_TEST_DATA_DIR) + "/images/";
 }
 
 static std::vector<uint8_t> read_file(const std::string &path) {
@@ -39,10 +39,10 @@ static void test_fixtures() {
     CHECK(manifest.good(), "images: no manifest.txt in %s, run scripts/gen_image_fixtures.py", fixture_dir().c_str());
 
     std::string name;
-    uint32_t width, heigth;
+    uint32_t width, height;
     int tolerance;
     int files = 0;
-    while (manifest >> name >> width >> heigth >> tolerance) {
+    while (manifest >> name >> width >> height >> tolerance) {
         ++files;
         const std::string path = fixture_dir() + name;
 
@@ -52,9 +52,9 @@ static void test_fixtures() {
         CHECK(decoded, "%s: %s", name.c_str(), error.c_str());
         if (!decoded) continue;
 
-        CHECK(image.width == width && image.heigth == heigth, "%s: decoded as %ux%u, expected %ux%u",
-              name.c_str(), image.width, image.heigth, width, heigth);
-        if (image.width != width || image.heigth != heigth) continue;
+        CHECK(image.width == width && image.height == height, "%s: decoded as %ux%u, expected %ux%u",
+              name.c_str(), image.width, image.height, width, height);
+        if (image.width != width || image.height != height) continue;
 
         const std::vector<uint8_t> expected_bytes = read_file(path.substr(0, path.rfind('.')) + ".argb");
         CHECK(expected_bytes.size() == image.pixels.size() * 4, "%s: .argb file has the wrong size", name.c_str());
@@ -95,8 +95,8 @@ static void test_corrupt_files() {
         std::string error;
         if (image_decode(bytes.data(), bytes.size(), name, &image, &error)) {
             ++decoded;
-            const bool sane = image.width > 0 && image.heigth > 0 && image.width <= IMAGE_MAX_SIDE && image.heigth <= IMAGE_MAX_SIDE &&
-                              image.pixels.size() == static_cast<size_t>(image.width) * image.heigth;
+            const bool sane = image.width > 0 && image.height > 0 && image.width <= IMAGE_MAX_SIDE && image.height <= IMAGE_MAX_SIDE &&
+                              image.pixels.size() == static_cast<size_t>(image.width) * image.height;
             inconsistent += !sane;
         } else {
             ++failed;

@@ -89,11 +89,11 @@ LOG_DEFINE(log_exit,  ANSI_GRAY,              "[exit]",  ANSI_GRAY)
 #undef LOG_DEFINE
 
 /**
- * @brief prints the "DwRast  version · cpu rasterizer" header
+ * @brief prints the "OpenRast  version · cpu rasterizer" header
  */
 static inline void log_header(const char *version) {
     char line[256];
-    snprintf(line, sizeof(line), "\n  " ANSI_BOLD ANSI_MAGENTA "DwRast" ANSI_RESET "  " ANSI_GRAY "v%s · cpu rasterizer" ANSI_RESET "\n\n", version);
+    snprintf(line, sizeof(line), "\n  " ANSI_BOLD ANSI_MAGENTA "OpenRast" ANSI_RESET "  " ANSI_GRAY "v%s · cpu rasterizer" ANSI_RESET "\n\n", version);
 
     if (!log_use_color()) log_strip_ansi(line);
     fputs(line, stdout);

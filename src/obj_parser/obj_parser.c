@@ -33,7 +33,7 @@ static inline bool is_line_end(const char c) {
 }
 
 /**
- * @brief reads up to max floats, stops at the first thing that isnt a number
+ * @brief reads up to max floats, stops at the first thing that isn't a number
  * @return amount of floats read, -1 if one of them is nan/inf or there is junk after them
  */
 static int parse_floats(const char *s, float *out, const int max) {
@@ -66,9 +66,13 @@ static bool resolve_index(const long raw, const size_t count, uint32_t *out) {
         return true;
     }
 
-    if (raw < 0 && (size_t)(-raw) <= count) {
-        *out = (uint32_t)(count - (size_t)(-raw));
-        return true;
+    if (raw < 0) {
+        // negated in unsigned, -raw overflows for LONG_MIN
+        const size_t back = (size_t)0 - (size_t)raw;
+        if (back <= count) {
+            *out = (uint32_t)(count - back);
+            return true;
+        }
     }
 
     return false;
@@ -209,7 +213,7 @@ bool obj_parse_file(FILE *file, obj_model *model) {
         if (s[0] == 'v' && (s[1] == ' ' || s[1] == '\t')) {
             const int count = parse_floats(s + 2, values, OBJ_MAX_FLOATS);
             if (count != 3 && count != 4 && count != 6) goto PARSE_ERROR;
-            if (!grow_array((void**)&model->vertexes, &vertex_capacity, model->vertex_count + 1, sizeof(vertex_t))) goto OOM;
+            if (!grow_array((void**)&model->vertices, &vertex_capacity, model->vertex_count + 1, sizeof(vertex_t))) goto OOM;
 
             // w is only a weight for rational curves, for meshes it is always 1
             color_t color = WHITE;
@@ -217,7 +221,7 @@ bool obj_parse_file(FILE *file, obj_model *model) {
                 color = COLOR(float_to_channel(values[3]), float_to_channel(values[4]), float_to_channel(values[5]));
             }
 
-            model->vertexes[model->vertex_count++] = VEC_INIT(vertex_t,
+            model->vertices[model->vertex_count++] = VEC_INIT(vertex_t,
                 VEC_INIT(vec4f_t, values[0], values[1], values[2], 1.0f),
                 color
             );
@@ -323,7 +327,7 @@ void obj_free(obj_model *model) {
     free(model->material_names);
 
     free(model->faces);
-    free(model->vertexes);
+    free(model->vertices);
     free(model->texcoords);
     free(model->normals);
     memset(model, 0, sizeof(*model));

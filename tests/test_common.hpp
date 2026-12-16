@@ -21,32 +21,32 @@ extern int g_failures;
     } while (0)
 
 // tests/data, set by cmake
-#ifndef DWRAST_TEST_DATA_DIR
-#define DWRAST_TEST_DATA_DIR "tests/data"
+#ifndef OPENRAST_TEST_DATA_DIR
+#define OPENRAST_TEST_DATA_DIR "tests/data"
 #endif
 
 /**
  * @brief a color and a depth buffer of the same size
  */
 struct buffers_t {
-    dwrast::FB2 *fb;
-    dwrast::DB *db;
+    openrast::FB2 *fb;
+    openrast::DB *db;
 
-    buffers_t(const uint32_t w, const uint32_t h) : fb(dwrast::create_FB2(w, h)), db(dwrast::create_DB(w, h)) {}
+    buffers_t(const uint32_t w, const uint32_t h) : fb(openrast::create_FB2(w, h)), db(openrast::create_DB(w, h)) {}
     ~buffers_t() {
-        dwrast::destroy_FB2(fb);
-        dwrast::destroy_DB(db);
+        openrast::destroy_FB2(fb);
+        openrast::destroy_DB(db);
     }
     buffers_t(const buffers_t &) = delete;
     buffers_t &operator=(const buffers_t &) = delete;
 
     void clear() {
-        dwrast::clear_buf_FB2(fb, 0);
-        dwrast::clear_DB(db, INFINITY);
+        openrast::clear_buf_FB2(fb, 0);
+        openrast::clear_DB(db, INFINITY);
     }
 
-    dwrast::simd::pixel_rect_t rect() const {
-        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->heigth) - 1};
+    openrast::simd::pixel_rect_t rect() const {
+        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->height) - 1};
     }
 };
 

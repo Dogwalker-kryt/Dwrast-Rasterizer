@@ -7,6 +7,7 @@
 #include "image.hpp"
 #include <algorithm>
 #include <cstring>
+#include <immintrin.h>
 #include <memory>
 #include <new>
 #include <vector>
@@ -31,10 +32,13 @@ constexpr uint8_t ZIGZAG[64 + 16] = {
 
 // ---- huffman decoding ----
 
-constexpr int FAST_BITS = 9;
+constexpr int FAST_BITS = 10;
 
 struct huffman_t {
     uint16_t fast[1 << FAST_BITS]; // (length << 8) | symbol for codes up to FAST_BITS long, 0 for longer ones
+    // for ac tables: (value << 16) | (run << 8) | bits, when a code and its extra bits fit in FAST_BITS
+    // together and the value isn't 0, else 0. one lookup instead of a decode and get_bits
+    int32_t fast_ac[1 << FAST_BITS];
     int32_t max_code[17];          // largest code of each length, -1 when there is none
     int32_t value_offset[17];      // symbols[value_offset[length] + code]
     uint8_t symbols[256];
@@ -43,11 +47,19 @@ struct huffman_t {
 };
 
 /**
+ * @brief the value of s extra bits: their top bit set means positive, otherwise negative
+ */
+__attribute__((always_inline)) inline int extend(const uint32_t v, const int s) {
+    return v < (1u << (s - 1)) ? static_cast<int>(v) - (1 << s) + 1 : static_cast<int>(v);
+}
+
+/**
  * @brief canonical codes from the number of codes per length
- * @return false like libjpeg for codes that dont fit their length, a code of only 1 bits included
+ * @return false like libjpeg for codes that don't fit their length, a code of only 1 bits included
  */
 bool build_huffman(huffman_t *h, const uint8_t *counts, const uint8_t *symbols, const int total) {
     std::memset(h->fast, 0, sizeof(h->fast));
+    std::memset(h->fast_ac, 0, sizeof(h->fast_ac));
     for (int length = 0; length <= 16; ++length) h->max_code[length] = -1;
     std::memset(h->symbols, 0, sizeof(h->symbols));
     std::memcpy(h->symbols, symbols, static_cast<size_t>(total));
@@ -60,7 +72,17 @@ bool build_huffman(huffman_t *h, const uint8_t *counts, const uint8_t *symbols, 
             if (code >= (1 << length)) return false;
             if (length <= FAST_BITS) {
                 const int shift = FAST_BITS - length;
-                for (int j = 0; j < (1 << shift); ++j) h->fast[(code << shift) | j] = static_cast<uint16_t>(length << 8 | symbols[k]);
+                const int run = symbols[k] >> 4;
+                const int size = symbols[k] & 15;
+                for (int j = 0; j < (1 << shift); ++j) {
+                    const int index = (code << shift) | j;
+                    h->fast[index] = static_cast<uint16_t>(length << 8 | symbols[k]);
+                    if (size != 0 && length + size <= FAST_BITS) {
+                        const uint32_t extra = static_cast<uint32_t>(index >> (shift - size)) & ((1u << size) - 1);
+                        const int value = extend(extra, size);
+                        h->fast_ac[index] = static_cast<int32_t>(static_cast<uint32_t>(value) << 16) | run << 8 | (length + size);
+                    }
+                }
             }
         }
         h->max_code[length] = counts[length - 1] > 0 ? code - 1 : -1;
@@ -97,6 +119,20 @@ struct bit_reader_t {
     }
 
     void refill() {
+        // the common case: 8 more bytes in the file and no FF among them, so no stuffing and no marker
+        if (!stopped && size - at >= 8) {
+            uint64_t next;
+            std::memcpy(&next, data + at, 8);
+            next = __builtin_bswap64(next);
+            const uint64_t inverted = ~next; // an FF byte is a zero byte in there
+            if (((inverted - 0x0101010101010101ull) & ~inverted & 0x8080808080808080ull) == 0) {
+                const int bytes = (64 - count) >> 3; // what the loop below would take: count ends at 57 to 64
+                bits |= (next >> (64 - 8 * bytes)) << (64 - count - 8 * bytes);
+                count += 8 * bytes;
+                at += static_cast<size_t>(bytes);
+                return;
+            }
+        }
         while (count <= 56) {
             uint32_t byte = 0;
             if (!stopped) {
@@ -125,6 +161,12 @@ struct bit_reader_t {
     }
 
     __attribute__((always_inline)) void consume(const int n) {
+        if (__builtin_expect(fake == 0 && n <= count, 1)) {
+            // no zeros from past the data in the buffer: what the general case below does then
+            bits <<= n;
+            count -= n;
+            return;
+        }
         if (n > count - fake) overrun = true;
         bits <<= n;
         count -= n;
@@ -159,13 +201,6 @@ struct bit_reader_t {
         return 0;
     }
 };
-
-/**
- * @brief the value of s extra bits: their top bit set means positive, otherwise negative
- */
-__attribute__((always_inline)) inline int extend(const uint32_t v, const int s) {
-    return v < (1u << (s - 1)) ? static_cast<int>(v) - (1 << s) + 1 : static_cast<int>(v);
-}
 
 // ---- the inverse dct, libjpeg's jidctint.c ----
 
@@ -240,10 +275,11 @@ struct idct_1d_t {
 };
 
 /**
- * @brief dequantizes and transforms one block into 8 x 8 samples
+ * @brief dequantizes and transforms one block into 8 x 8 samples, in 64 bit so that no coefficients, however
+ *        broken, can overflow
  * @param block coefficients in natural order
  */
-void idct_block(const int16_t *block, const uint16_t *quant, uint8_t *out, const size_t stride) {
+void idct_block_scalar(const int16_t *block, const uint16_t *quant, uint8_t *out, const size_t stride) {
     int64_t ws[64];
 
     // columns
@@ -291,6 +327,167 @@ void idct_block(const int16_t *block, const uint16_t *quant, uint8_t *out, const
     }
 }
 
+// ---- the same inverse dct, 8 columns or rows at a time in 32 bit lanes ----
+
+/*
+ * Every value the 1d transform computes, the products and partial sums included, is a linear combination of
+ * its 8 inputs with no coefficient above 27431 in magnitude (scripts/idct_bound.py works it out, step by step
+ * in the order below). So as long as the sum of the absolute inputs stays at or below these limits, no value
+ * plus the rounding constant leaves int32 and the result is exactly that of the 64 bit transform. Valid images
+ * stay far below them (a white block sums to 32512 in the second pass); blocks above them, which only broken
+ * data produces, take the 64 bit path.
+ */
+constexpr int IDCT_PASS1_LIMIT = 78286; // (2^31 - 1 - 2^10) / 27431
+constexpr int IDCT_PASS2_LIMIT = 78281; // (2^31 - 1 - 2^17) / 27431
+
+__attribute__((always_inline)) inline __m256i mul_const(const __m256i x, const int32_t c) { return _mm256_mullo_epi32(x, _mm256_set1_epi32(c)); }
+
+/**
+ * @brief idct_1d_t on 8 lanes, then the outputs descaled by shift bits, in the order 0 to 7
+ */
+__attribute__((always_inline)) inline void idct_1d_avx2(const __m256i *in, __m256i *out, const int shift) {
+    __m256i z2 = in[2];
+    __m256i z3 = in[6];
+    __m256i z1 = mul_const(_mm256_add_epi32(z2, z3), FIX_0_541196100);
+    const __m256i even2 = _mm256_sub_epi32(z1, mul_const(z3, FIX_1_847759065));
+    const __m256i even3 = _mm256_add_epi32(z1, mul_const(z2, FIX_0_765366865));
+    z2 = in[0];
+    z3 = in[4];
+    const __m256i even0 = _mm256_slli_epi32(_mm256_add_epi32(z2, z3), CONST_BITS);
+    const __m256i even1 = _mm256_slli_epi32(_mm256_sub_epi32(z2, z3), CONST_BITS);
+    const __m256i tmp10 = _mm256_add_epi32(even0, even3);
+    const __m256i tmp13 = _mm256_sub_epi32(even0, even3);
+    const __m256i tmp11 = _mm256_add_epi32(even1, even2);
+    const __m256i tmp12 = _mm256_sub_epi32(even1, even2);
+
+    __m256i tmp0 = in[7];
+    __m256i tmp1 = in[5];
+    __m256i tmp2 = in[3];
+    __m256i tmp3 = in[1];
+    z1 = _mm256_add_epi32(tmp0, tmp3);
+    z2 = _mm256_add_epi32(tmp1, tmp2);
+    z3 = _mm256_add_epi32(tmp0, tmp2);
+    __m256i z4 = _mm256_add_epi32(tmp1, tmp3);
+    const __m256i z5 = mul_const(_mm256_add_epi32(z3, z4), FIX_1_175875602);
+    tmp0 = mul_const(tmp0, FIX_0_298631336);
+    tmp1 = mul_const(tmp1, FIX_2_053119869);
+    tmp2 = mul_const(tmp2, FIX_3_072711026);
+    tmp3 = mul_const(tmp3, FIX_1_501321110);
+    z1 = mul_const(z1, -FIX_0_899976223);
+    z2 = mul_const(z2, -FIX_2_562915447);
+    z3 = mul_const(z3, -FIX_1_961570560);
+    z4 = mul_const(z4, -FIX_0_390180644);
+    z3 = _mm256_add_epi32(z3, z5);
+    z4 = _mm256_add_epi32(z4, z5);
+    tmp0 = _mm256_add_epi32(tmp0, _mm256_add_epi32(z1, z3));
+    tmp1 = _mm256_add_epi32(tmp1, _mm256_add_epi32(z2, z4));
+    tmp2 = _mm256_add_epi32(tmp2, _mm256_add_epi32(z2, z3));
+    tmp3 = _mm256_add_epi32(tmp3, _mm256_add_epi32(z1, z4));
+
+    const __m256i round = _mm256_set1_epi32(1 << (shift - 1));
+    const auto descale8 = [&](const __m256i x) { return _mm256_srai_epi32(_mm256_add_epi32(x, round), shift); };
+    out[0] = descale8(_mm256_add_epi32(tmp10, tmp3));
+    out[7] = descale8(_mm256_sub_epi32(tmp10, tmp3));
+    out[1] = descale8(_mm256_add_epi32(tmp11, tmp2));
+    out[6] = descale8(_mm256_sub_epi32(tmp11, tmp2));
+    out[2] = descale8(_mm256_add_epi32(tmp12, tmp1));
+    out[5] = descale8(_mm256_sub_epi32(tmp12, tmp1));
+    out[3] = descale8(_mm256_add_epi32(tmp13, tmp0));
+    out[4] = descale8(_mm256_sub_epi32(tmp13, tmp0));
+}
+
+__attribute__((always_inline)) inline void transpose_8x8(__m256i *r) {
+    const __m256i t0 = _mm256_unpacklo_epi32(r[0], r[1]);
+    const __m256i t1 = _mm256_unpackhi_epi32(r[0], r[1]);
+    const __m256i t2 = _mm256_unpacklo_epi32(r[2], r[3]);
+    const __m256i t3 = _mm256_unpackhi_epi32(r[2], r[3]);
+    const __m256i t4 = _mm256_unpacklo_epi32(r[4], r[5]);
+    const __m256i t5 = _mm256_unpackhi_epi32(r[4], r[5]);
+    const __m256i t6 = _mm256_unpacklo_epi32(r[6], r[7]);
+    const __m256i t7 = _mm256_unpackhi_epi32(r[6], r[7]);
+    const __m256i u0 = _mm256_unpacklo_epi64(t0, t2);
+    const __m256i u1 = _mm256_unpackhi_epi64(t0, t2);
+    const __m256i u2 = _mm256_unpacklo_epi64(t1, t3);
+    const __m256i u3 = _mm256_unpackhi_epi64(t1, t3);
+    const __m256i u4 = _mm256_unpacklo_epi64(t4, t6);
+    const __m256i u5 = _mm256_unpackhi_epi64(t4, t6);
+    const __m256i u6 = _mm256_unpacklo_epi64(t5, t7);
+    const __m256i u7 = _mm256_unpackhi_epi64(t5, t7);
+    r[0] = _mm256_permute2x128_si256(u0, u4, 0x20);
+    r[1] = _mm256_permute2x128_si256(u1, u5, 0x20);
+    r[2] = _mm256_permute2x128_si256(u2, u6, 0x20);
+    r[3] = _mm256_permute2x128_si256(u3, u7, 0x20);
+    r[4] = _mm256_permute2x128_si256(u0, u4, 0x31);
+    r[5] = _mm256_permute2x128_si256(u1, u5, 0x31);
+    r[6] = _mm256_permute2x128_si256(u2, u6, 0x31);
+    r[7] = _mm256_permute2x128_si256(u3, u7, 0x31);
+}
+
+/**
+ * @return whether the sum of the absolute values of every lane stays at or below limit, for values below 2^24
+ */
+__attribute__((always_inline)) inline bool sums_within(const __m256i *v, const int limit) {
+    __m256i sum = _mm256_setzero_si256();
+    __m256i any = _mm256_setzero_si256();
+    for (int k = 0; k < 8; ++k) {
+        const __m256i a = _mm256_abs_epi32(v[k]);
+        sum = _mm256_add_epi32(sum, a);
+        any = _mm256_or_si256(any, a);
+    }
+    // one value from 2^24 on fails anyway, and below that the sum can't overflow
+    if (!_mm256_testz_si256(any, _mm256_set1_epi32(~0xFFFFFF))) return false;
+    return _mm256_movemask_epi8(_mm256_cmpgt_epi32(sum, _mm256_set1_epi32(limit))) == 0;
+}
+
+/**
+ * @return false without writing anything if the block is outside the limits above
+ */
+bool idct_block_avx2(const int16_t *block, const uint16_t *quant, uint8_t *out, const size_t stride) {
+    // rows of dequantized coefficients, the lanes are the columns. int16 times uint16 always fits int32
+    __m256i v[8];
+    for (int k = 0; k < 8; ++k) {
+        const __m256i c = _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(block + 8 * k)));
+        const __m256i q = _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(quant + 8 * k)));
+        v[k] = _mm256_mullo_epi32(c, q);
+    }
+    if (!sums_within(v, IDCT_PASS1_LIMIT)) return false;
+
+    __m256i w[8];
+    idct_1d_avx2(v, w, CONST_BITS - PASS1_BITS);
+    transpose_8x8(w); // now the lanes are the rows
+    if (!sums_within(w, IDCT_PASS2_LIMIT)) return false;
+
+    idct_1d_avx2(w, v, CONST_BITS + PASS1_BITS + 3);
+    transpose_8x8(v);
+
+    // clamping to int16 first changes nothing: anything that far out ends up as 0 or 255 either way
+    const __m256i offset = _mm256_set1_epi16(128);
+    for (int k = 0; k < 8; k += 2) {
+        const __m256i pair = _mm256_adds_epi16(_mm256_permute4x64_epi64(_mm256_packs_epi32(v[k], v[k + 1]), 0xD8), offset);
+        const __m128i bytes = _mm_packus_epi16(_mm256_castsi256_si128(pair), _mm256_extracti128_si256(pair, 1));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(out + k * stride), bytes);
+        _mm_storeh_pd(reinterpret_cast<double *>(out + (k + 1) * stride), _mm_castsi128_pd(bytes));
+    }
+    return true;
+}
+
+/**
+ * @brief dequantizes and transforms one block into 8 x 8 samples
+ * @param block coefficients in natural order
+ */
+void idct_block(const int16_t *block, const uint16_t *quant, uint8_t *out, const size_t stride) {
+    // only a dc coefficient, common in smooth areas and chroma: one flat value, what both passes would give
+    __m128i ac = _mm_loadu_si128(reinterpret_cast<const __m128i *>(block));
+    ac = _mm_insert_epi16(ac, 0, 0);
+    for (int k = 1; k < 8; ++k) ac = _mm_or_si128(ac, _mm_loadu_si128(reinterpret_cast<const __m128i *>(block + 8 * k)));
+    if (_mm_testz_si128(ac, ac)) {
+        const uint8_t value = to_sample(descale(static_cast<int64_t>(block[0]) * quant[0] * (int64_t{1} << PASS1_BITS), PASS1_BITS + 3));
+        for (int y = 0; y < 8; ++y) std::memset(out + y * stride, value, 8);
+        return;
+    }
+    if (!idct_block_avx2(block, quant, out, stride)) idct_block_scalar(block, quant, out, stride);
+}
+
 // ---- decoder state ----
 
 struct component_t {
@@ -298,7 +495,7 @@ struct component_t {
     int h = 1, v = 1;                   // sampling factors
     int tq = 0;                         // quantization table of the frame header
     int dc_table = 0, ac_table = 0;     // of the current scan
-    int width = 0, heigth = 0;          // samples with image data
+    int width = 0, height = 0;          // samples with image data
     int blocks_w = 0, blocks_h = 0;     // blocks with image data
     int stride = 0, rows = 0;           // blocks in the arrays, whole mcus
     uint16_t quant[64] = {};            // natural order, taken when the component is first in a scan
@@ -319,7 +516,7 @@ struct jpeg_t {
 
     component_t comp[4];
     int ncomp = 0;
-    int width = 0, heigth = 0;
+    int width = 0, height = 0;
     int hmax = 1, vmax = 1;
     int mcus_x = 0, mcus_y = 0;
     bool have_frame = false;
@@ -342,15 +539,15 @@ bool parse_frame(jpeg_t &j, const uint8_t *p, const size_t length, const bool pr
     if (j.have_frame) return fail(error, "jpeg has two frame headers");
     if (length < 6) return fail(error, "bad jpeg frame header");
     if (p[0] != 8) return fail(error, "only 8 bit jpeg is supported");
-    j.heigth = read_u16(p + 1);
+    j.height = read_u16(p + 1);
     j.width = read_u16(p + 3);
     j.ncomp = p[5];
-    if (j.heigth == 0) return fail(error, "jpeg with the height in a DNL marker is not supported");
+    if (j.height == 0) return fail(error, "jpeg with the height in a DNL marker is not supported");
     if (j.width == 0) return fail(error, "jpeg image has no pixels");
     if (j.ncomp != 1 && j.ncomp != 3 && j.ncomp != 4) return fail(error, "jpeg needs 1, 3 or 4 color components");
     if (length != 6 + 3 * static_cast<size_t>(j.ncomp)) return fail(error, "bad jpeg frame header");
-    if (static_cast<uint32_t>(j.width) > IMAGE_MAX_SIDE || static_cast<uint32_t>(j.heigth) > IMAGE_MAX_SIDE ||
-        static_cast<uint64_t>(j.width) * j.heigth > IMAGE_MAX_PIXELS) {
+    if (static_cast<uint32_t>(j.width) > IMAGE_MAX_SIDE || static_cast<uint32_t>(j.height) > IMAGE_MAX_SIDE ||
+        static_cast<uint64_t>(j.width) * j.height > IMAGE_MAX_PIXELS) {
         return fail(error, "jpeg image is too big");
     }
 
@@ -366,14 +563,14 @@ bool parse_frame(jpeg_t &j, const uint8_t *p, const size_t length, const bool pr
     }
 
     j.mcus_x = (j.width + 8 * j.hmax - 1) / (8 * j.hmax);
-    j.mcus_y = (j.heigth + 8 * j.vmax - 1) / (8 * j.vmax);
+    j.mcus_y = (j.height + 8 * j.vmax - 1) / (8 * j.vmax);
     for (int i = 0; i < j.ncomp; ++i) {
         component_t &c = j.comp[i];
         if (j.hmax % c.h != 0 || j.vmax % c.v != 0) return fail(error, "jpeg with fractional chroma subsampling is not supported");
         c.width = (j.width * c.h + j.hmax - 1) / j.hmax;
-        c.heigth = (j.heigth * c.v + j.vmax - 1) / j.vmax;
+        c.height = (j.height * c.v + j.vmax - 1) / j.vmax;
         c.blocks_w = (c.width + 7) / 8;
-        c.blocks_h = (c.heigth + 7) / 8;
+        c.blocks_h = (c.height + 7) / 8;
         c.stride = j.mcus_x * c.h;
         c.rows = j.mcus_y * c.v;
     }
@@ -410,7 +607,7 @@ bool parse_huffman(jpeg_t &j, const uint8_t *p, size_t length, std::string *erro
         huffman_t &h = table_class == 0 ? j.dc[table] : j.ac[table];
         h.defined = true;
         h.valid = build_huffman(&h, p + 1, symbols, total);
-        // a dc symbol is the number of extra bits, more than 15 cant be right
+        // a dc symbol is the number of extra bits, more than 15 can't be right
         for (int i = 0; i < total && table_class == 0; ++i) h.valid &= symbols[i] <= 15;
         p += 17 + total;
         length -= 17 + static_cast<size_t>(total);
@@ -434,6 +631,14 @@ void decode_block_sequential(jpeg_t &j, const component_t &c, uint16_t &pred, in
 
     const huffman_t &h = j.ac[c.ac_table];
     for (int k = 1; k < 64; ++k) {
+        if (r.count < 17) r.refill(); // what decode() does first, so the code and its extra bits are in the buffer
+        const int32_t fast = h.fast_ac[r.bits >> (64 - FAST_BITS)];
+        if (fast) {
+            r.consume(fast & 0xFF);
+            k += (fast >> 8) & 0xFF;
+            block[ZIGZAG[k]] = static_cast<int16_t>(fast >> 16);
+            continue;
+        }
         const int rs = r.decode(h);
         const int run = rs >> 4;
         const int s = rs & 15;
@@ -467,6 +672,14 @@ void decode_ac_first(jpeg_t &j, const component_t &c, int16_t *block, const int 
     bit_reader_t &r = j.reader;
     const huffman_t &h = j.ac[c.ac_table];
     for (int k = ss; k <= se; ++k) {
+        if (r.count < 17) r.refill();
+        const int32_t fast = h.fast_ac[r.bits >> (64 - FAST_BITS)];
+        if (fast) {
+            r.consume(fast & 0xFF);
+            k += (fast >> 8) & 0xFF;
+            block[ZIGZAG[k]] = static_cast<int16_t>(static_cast<uint16_t>(static_cast<uint32_t>(fast >> 16) << al));
+            continue;
+        }
         const int rs = r.decode(h);
         const int run = rs >> 4;
         const int s = rs & 15;
@@ -757,33 +970,56 @@ bool decode_scan(jpeg_t &j, const uint8_t *p, const size_t length, std::string *
 // ---- upsampling and color ----
 
 /**
+ * @brief out[2x] = (3 a[x] + a[x - 1] + bias_even) >> shift and out[2x + 1] = (3 a[x] + a[x + 1] + bias_odd) >> shift
+ *        for x from 1 to w - 2, the inside of libjpeg's horizontal triangle filters. a holds 16 bit values
+ */
+template<int BIAS_EVEN, int BIAS_ODD, int SHIFT>
+void fancy_pairs(const int16_t *a, const int w, uint8_t *out) {
+    int x = 1;
+    const __m128i even_bias = _mm_set1_epi16(BIAS_EVEN);
+    const __m128i odd_bias = _mm_set1_epi16(BIAS_ODD);
+    for (; x + 8 <= w - 1; x += 8) {
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + x));
+        const __m128i c3 = _mm_add_epi16(_mm_add_epi16(c, c), c);
+        const __m128i left = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + x - 1));
+        const __m128i right = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + x + 1));
+        const __m128i even = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(c3, left), even_bias), SHIFT);
+        const __m128i odd = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(c3, right), odd_bias), SHIFT);
+        const __m128i bytes = _mm_packus_epi16(_mm_unpacklo_epi16(even, odd), _mm_unpackhi_epi16(even, odd));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(out + 2 * x), bytes);
+    }
+    for (; x < w - 1; ++x) {
+        const int value = a[x] * 3;
+        out[2 * x] = static_cast<uint8_t>((value + a[x - 1] + BIAS_EVEN) >> SHIFT);
+        out[2 * x + 1] = static_cast<uint8_t>((value + a[x + 1] + BIAS_ODD) >> SHIFT);
+    }
+}
+
+/**
  * @brief row y of component c at full resolution, libjpeg's methods: "fancy" triangle filters for 2:1
  *        (h2v1, h1v2, h2v2), copies of the nearest sample for other whole factors
+ * @param out room for the row, used unless the component is not subsampled
+ * @param wide room for the width of the component plus 8 in 16 bit
+ * @return the row
  */
-void upsample_row(const jpeg_t &j, const component_t &c, const int y, uint8_t *out, int *colsum) {
+const uint8_t *upsample_row(const jpeg_t &j, const component_t &c, const int y, uint8_t *out, int16_t *wide) {
     const int fh = j.hmax / c.h;
     const int fv = j.vmax / c.v;
     const size_t stride = static_cast<size_t>(c.stride) * 8;
-    const auto row = [&](const int r) { return &c.plane[static_cast<size_t>(std::min(std::max(r, 0), c.heigth - 1)) * stride]; };
+    const auto row = [&](const int r) { return &c.plane[static_cast<size_t>(std::min(std::max(r, 0), c.height - 1)) * stride]; };
     const int w = c.width;
 
-    if (fh == 1 && fv == 1) {
-        std::memcpy(out, row(y), static_cast<size_t>(j.width));
-        return;
-    }
+    if (fh == 1 && fv == 1) return row(y);
 
     if (fh == 2 && fv == 1 && w > 2) {
         const uint8_t *in = row(y);
+        for (int x = 0; x < w; ++x) wide[x] = in[x];
         out[0] = in[0];
         out[1] = static_cast<uint8_t>((in[0] * 3 + in[1] + 2) >> 2);
-        for (int x = 1; x < w - 1; ++x) {
-            const int value = in[x] * 3;
-            out[2 * x] = static_cast<uint8_t>((value + in[x - 1] + 1) >> 2);
-            out[2 * x + 1] = static_cast<uint8_t>((value + in[x + 1] + 2) >> 2);
-        }
+        fancy_pairs<1, 2, 2>(wide, w, out);
         out[2 * w - 2] = static_cast<uint8_t>((in[w - 1] * 3 + in[w - 2] + 1) >> 2);
         out[2 * w - 1] = in[w - 1];
-        return;
+        return out;
     }
 
     if (fh == 1 && fv == 2) {
@@ -794,7 +1030,7 @@ void upsample_row(const jpeg_t &j, const component_t &c, const int y, uint8_t *o
         const uint8_t *far = row(lower ? in_row + 1 : in_row - 1);
         const int bias = lower ? 2 : 1;
         for (int x = 0; x < w; ++x) out[x] = static_cast<uint8_t>((near[x] * 3 + far[x] + bias) >> 2);
-        return;
+        return out;
     }
 
     if (fh == 2 && fv == 2 && w > 2) {
@@ -802,42 +1038,74 @@ void upsample_row(const jpeg_t &j, const component_t &c, const int y, uint8_t *o
         const bool lower = y % 2 == 1;
         const uint8_t *near = row(in_row);
         const uint8_t *far = row(lower ? in_row + 1 : in_row - 1);
-        for (int x = 0; x < w; ++x) colsum[x] = near[x] * 3 + far[x];
+        int16_t *colsum = wide;
+        for (int x = 0; x < w; ++x) colsum[x] = static_cast<int16_t>(near[x] * 3 + far[x]);
         out[0] = static_cast<uint8_t>((colsum[0] * 4 + 8) >> 4);
         out[1] = static_cast<uint8_t>((colsum[0] * 3 + colsum[1] + 7) >> 4);
-        for (int x = 1; x < w - 1; ++x) {
-            out[2 * x] = static_cast<uint8_t>((colsum[x] * 3 + colsum[x - 1] + 8) >> 4);
-            out[2 * x + 1] = static_cast<uint8_t>((colsum[x] * 3 + colsum[x + 1] + 7) >> 4);
-        }
+        fancy_pairs<8, 7, 4>(colsum, w, out);
         out[2 * w - 2] = static_cast<uint8_t>((colsum[w - 1] * 3 + colsum[w - 2] + 8) >> 4);
         out[2 * w - 1] = static_cast<uint8_t>((colsum[w - 1] * 4 + 7) >> 4);
-        return;
+        return out;
     }
 
     const uint8_t *in = row(y / fv);
     for (int x = 0; x < j.width; ++x) out[x] = in[x / fh];
+    return out;
 }
 
 /**
  * @brief jdcolor.c's tables: 16 bit fixed point, red and blue rounded in the table, green after the sum
  */
+constexpr int32_t fix16(const double x) { return static_cast<int32_t>(x * (1 << 16) + 0.5); }
+
 struct ycc_tables_t {
+    static constexpr int SCALEBITS = 16;
+    static constexpr int32_t ONE_HALF = int32_t{1} << (SCALEBITS - 1);
+    static constexpr int32_t CR_R = fix16(1.40200), CB_B = fix16(1.77200), CR_G = fix16(0.71414), CB_G = fix16(0.34414);
+
     int cr_r[256], cb_b[256];
     int32_t cr_g[256], cb_g[256];
 
     ycc_tables_t() {
-        constexpr int SCALEBITS = 16;
-        constexpr int32_t ONE_HALF = int32_t{1} << (SCALEBITS - 1);
-        const auto fix = [](const double x) { return static_cast<int32_t>(x * (1 << SCALEBITS) + 0.5); };
         for (int i = 0; i < 256; ++i) {
             const int32_t x = i - 128;
-            cr_r[i] = (fix(1.40200) * x + ONE_HALF) >> SCALEBITS;
-            cb_b[i] = (fix(1.77200) * x + ONE_HALF) >> SCALEBITS;
-            cr_g[i] = -fix(0.71414) * x;
-            cb_g[i] = -fix(0.34414) * x + ONE_HALF;
+            cr_r[i] = (CR_R * x + ONE_HALF) >> SCALEBITS;
+            cb_b[i] = (CB_B * x + ONE_HALF) >> SCALEBITS;
+            cr_g[i] = -CR_G * x;
+            cb_g[i] = -CB_G * x + ONE_HALF;
         }
     }
 };
+
+/**
+ * @brief the table lookups of jdcolor.c computed instead, 8 pixels at a time: the same products and sums, all
+ *        far inside int32
+ * @return the first pixel left for the scalar loop
+ */
+int ycc_to_argb_avx2(const uint8_t *luma, const uint8_t *cb, const uint8_t *cr, uint32_t *out, const int width) {
+    using t = ycc_tables_t;
+    const __m256i center = _mm256_set1_epi32(128);
+    const __m256i half = _mm256_set1_epi32(t::ONE_HALF);
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i max = _mm256_set1_epi32(255);
+    const __m256i alpha = _mm256_set1_epi32(static_cast<int32_t>(0xFF000000u));
+    int x = 0;
+    for (; x + 8 <= width; x += 8) {
+        const auto load = [&](const uint8_t *p) { return _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(p + x))); };
+        const __m256i y = load(luma);
+        const __m256i b = _mm256_sub_epi32(load(cb), center);
+        const __m256i r = _mm256_sub_epi32(load(cr), center);
+        const __m256i red = _mm256_add_epi32(y, _mm256_srai_epi32(_mm256_add_epi32(mul_const(r, t::CR_R), half), t::SCALEBITS));
+        const __m256i blue = _mm256_add_epi32(y, _mm256_srai_epi32(_mm256_add_epi32(mul_const(b, t::CB_B), half), t::SCALEBITS));
+        const __m256i green_sum = _mm256_add_epi32(_mm256_add_epi32(mul_const(b, -t::CB_G), half), mul_const(r, -t::CR_G));
+        const __m256i green = _mm256_add_epi32(y, _mm256_srai_epi32(green_sum, t::SCALEBITS));
+        const auto clamp = [&](const __m256i v) { return _mm256_min_epi32(_mm256_max_epi32(v, zero), max); };
+        const __m256i argb = _mm256_or_si256(_mm256_or_si256(alpha, _mm256_slli_epi32(clamp(red), 16)),
+                                             _mm256_or_si256(_mm256_slli_epi32(clamp(green), 8), clamp(blue)));
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(out + x), argb);
+    }
+    return x;
+}
 
 inline uint8_t clamp255(const int v) { return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
 
@@ -889,8 +1157,8 @@ bool finish(jpeg_t &j, image_t *out) {
     }
 
     out->width = static_cast<uint32_t>(j.width);
-    out->heigth = static_cast<uint32_t>(j.heigth);
-    out->pixels.resize(static_cast<size_t>(j.width) * j.heigth);
+    out->height = static_cast<uint32_t>(j.height);
+    out->pixels.resize(static_cast<size_t>(j.width) * j.height);
 
     const color_space_t space = color_space(j);
     static const ycc_tables_t tables;
@@ -898,33 +1166,36 @@ bool finish(jpeg_t &j, image_t *out) {
     // a few samples of slack: upsampling writes whole pairs, one more than the image width when that is odd
     const size_t row_size = static_cast<size_t>(j.width) + 8;
     std::vector<uint8_t> rows(row_size * static_cast<size_t>(j.ncomp));
-    std::vector<int> colsum(static_cast<size_t>(j.width) + 8);
+    std::vector<int16_t> wide(static_cast<size_t>(j.width) + 8);
 
-    for (int y = 0; y < j.heigth; ++y) {
-        for (int i = 0; i < j.ncomp; ++i) upsample_row(j, j.comp[i], y, &rows[row_size * i], colsum.data());
-        const uint8_t *c0 = &rows[0];
-        const uint8_t *c1 = j.ncomp > 1 ? &rows[row_size] : c0;
-        const uint8_t *c2 = j.ncomp > 2 ? &rows[row_size * 2] : c0;
-        const uint8_t *c3 = j.ncomp > 3 ? &rows[row_size * 3] : c0;
+    for (int y = 0; y < j.height; ++y) {
+        const uint8_t *c[4];
+        for (int i = 0; i < j.ncomp; ++i) c[i] = upsample_row(j, j.comp[i], y, &rows[row_size * i], wide.data());
+        for (int i = j.ncomp; i < 4; ++i) c[i] = c[0];
         uint32_t *o = &out->pixels[static_cast<size_t>(y) * j.width];
 
-        for (int x = 0; x < j.width; ++x) {
-            switch (space) {
-                case SPACE_GRAY: o[x] = pack(c0[x], c0[x], c0[x]); break;
-                case SPACE_RGB: o[x] = pack(c0[x], c1[x], c2[x]); break;
-                case SPACE_YCBCR: {
-                    const int luma = c0[x];
-                    const int cb = c1[x];
-                    const int cr = c2[x];
+        switch (space) {
+            case SPACE_GRAY:
+                for (int x = 0; x < j.width; ++x) o[x] = pack(c[0][x], c[0][x], c[0][x]);
+                break;
+            case SPACE_RGB:
+                for (int x = 0; x < j.width; ++x) o[x] = pack(c[0][x], c[1][x], c[2][x]);
+                break;
+            case SPACE_YCBCR:
+                for (int x = ycc_to_argb_avx2(c[0], c[1], c[2], o, j.width); x < j.width; ++x) {
+                    const int luma = c[0][x];
+                    const int cb = c[1][x];
+                    const int cr = c[2][x];
                     o[x] = pack(clamp255(luma + tables.cr_r[cr]), clamp255(luma + ((tables.cb_g[cb] + tables.cr_g[cr]) >> 16)),
                                 clamp255(luma + tables.cb_b[cb]));
-                    break;
                 }
-                case SPACE_CMYK:
-                case SPACE_YCCK: {
-                    int cyan = c0[x];
-                    int magenta = c1[x];
-                    int yellow = c2[x];
+                break;
+            case SPACE_CMYK:
+            case SPACE_YCCK:
+                for (int x = 0; x < j.width; ++x) {
+                    int cyan = c[0][x];
+                    int magenta = c[1][x];
+                    int yellow = c[2][x];
                     if (space == SPACE_YCCK) {
                         // libjpeg's ycck_cmyk_convert: the ycc part becomes rgb, cmy is 255 minus that
                         const int luma = cyan;
@@ -934,18 +1205,17 @@ bool finish(jpeg_t &j, image_t *out) {
                         magenta = clamp255(255 - (luma + ((tables.cb_g[cb] + tables.cr_g[cr]) >> 16)));
                         yellow = clamp255(255 - (luma + tables.cb_b[cb]));
                     }
-                    const int key = c3[x];
+                    const int key = c[3][x];
                     o[x] = pack(cmyk_channel(cyan, key), cmyk_channel(magenta, key), cmyk_channel(yellow, key));
-                    break;
                 }
-            }
+                break;
         }
     }
     return true;
 }
 
 /**
- * @brief the next marker from j.at on, skipping anything that isnt one (libjpeg does too, with a warning)
+ * @brief the next marker from j.at on, skipping anything that isn't one (libjpeg does too, with a warning)
  * @return the marker code, 0 at the end of the data
  */
 int next_marker(jpeg_t &j) {
@@ -965,7 +1235,7 @@ int next_marker(jpeg_t &j) {
 }
 
 /**
- * @return why a marker cant be decoded, nullptr for the ones that can. checked before the segment length,
+ * @return why a marker can't be decoded, nullptr for the ones that can. checked before the segment length,
  *         like libjpeg does, the length of an unknown marker means nothing
  */
 const char *unsupported_marker(const int marker) {

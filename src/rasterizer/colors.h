@@ -34,15 +34,15 @@ static inline color_t color_scale(const color_t color, float intensity) {
     return (color & 0xFF000000) | (r << 16) | (g << 8) | b;
 }
 
-static inline const char *reset()   { return "\033[0m"; }
-static inline const char *red()     { return "\033[31m"; }
-static inline const char *green()   { return "\033[32m"; }
-static inline const char *yellow()  { return "\033[33m"; }
-static inline const char *blue()    { return "\033[34m"; }
-static inline const char *magenta() { return "\033[35m"; }
-static inline const char *cyan()    { return "\033[36m"; }
-static inline const char *bold()    { return "\033[1m"; }
-static inline const char *inverse() { return "\033[7m"; }
+static inline const char *reset(void)   { return "\033[0m"; }
+static inline const char *red(void)     { return "\033[31m"; }
+static inline const char *green(void)   { return "\033[32m"; }
+static inline const char *yellow(void)  { return "\033[33m"; }
+static inline const char *blue(void)    { return "\033[34m"; }
+static inline const char *magenta(void) { return "\033[35m"; }
+static inline const char *cyan(void)    { return "\033[36m"; }
+static inline const char *bold(void)    { return "\033[1m"; }
+static inline const char *inverse(void) { return "\033[7m"; }
 
 #define RESET_ANSI   reset()
 #define RED_ANSI     red()

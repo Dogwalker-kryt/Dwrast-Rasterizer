@@ -36,7 +36,7 @@ typedef struct obj_face {
 } obj_face;
 
 typedef struct obj_model {
-    vertex_t *vertexes;
+    vertex_t *vertices;
     size_t vertex_count;
 
     vec2f_t *texcoords;

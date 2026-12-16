@@ -12,8 +12,8 @@ bool fail(std::string *error, const char *reason) {
     return false;
 }
 
-bool size_ok(const uint64_t width, const uint64_t heigth) {
-    return width > 0 && heigth > 0 && width <= IMAGE_MAX_SIDE && heigth <= IMAGE_MAX_SIDE && width * heigth <= IMAGE_MAX_PIXELS;
+bool size_ok(const uint64_t width, const uint64_t height) {
+    return width > 0 && height > 0 && width <= IMAGE_MAX_SIDE && height <= IMAGE_MAX_SIDE && width * height <= IMAGE_MAX_PIXELS;
 }
 
 uint32_t argb(const uint32_t a, const uint32_t r, const uint32_t g, const uint32_t b) {
@@ -67,7 +67,7 @@ bool tga_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     const uint32_t map_length = data[5] | (data[6] << 8);
     const uint32_t map_bits = data[7];
     const uint32_t width = data[12] | (data[13] << 8);
-    const uint32_t heigth = data[14] | (data[15] << 8);
+    const uint32_t height = data[14] | (data[15] << 8);
     const uint32_t pixel_bits = data[16];
     const uint8_t descriptor = data[17];
     const int alpha_bits = descriptor & 15;
@@ -77,7 +77,7 @@ bool tga_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     const bool rle = image_type >= 9;
     const uint8_t base_type = rle ? image_type - 8 : image_type;
     if (map_type > 1 || (base_type != 1 && base_type != 2 && base_type != 3)) return fail(error, "unsupported tga image type");
-    if (!size_ok(width, heigth)) return fail(error, "tga image is empty or too big");
+    if (!size_ok(width, height)) return fail(error, "tga image is empty or too big");
 
     const bool mapped = base_type == 1;
     const bool gray = base_type == 3;
@@ -102,7 +102,7 @@ bool tga_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     }
 
     const int bytes = static_cast<int>(pixel_bits / 8);
-    const size_t count = static_cast<size_t>(width) * heigth;
+    const size_t count = static_cast<size_t>(width) * height;
     std::vector<uint32_t> pixels(count);
 
     const auto decode_pixel = [&](const uint8_t *p, uint32_t *color) {
@@ -147,10 +147,10 @@ bool tga_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
 
     image_t image;
     image.width = width;
-    image.heigth = heigth;
+    image.height = height;
     image.pixels.resize(count);
-    for (uint32_t y = 0; y < heigth; ++y) {
-        const uint32_t src_y = top_down ? y : heigth - 1 - y;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t src_y = top_down ? y : height - 1 - y;
         for (uint32_t x = 0; x < width; ++x) {
             const uint32_t src_x = right_to_left ? width - 1 - x : x;
             image.pixels[static_cast<size_t>(y) * width + x] = pixels[static_cast<size_t>(src_y) * width + src_x];
@@ -208,9 +208,9 @@ bool pnm_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     const bool binary = kind == '5' || kind == '6';
     pnm_reader_t r{data + 2, data + size};
 
-    uint32_t width, heigth, maxval;
-    if (!r.number(&width) || !r.number(&heigth) || !r.number(&maxval)) return fail(error, "bad pnm header");
-    if (!size_ok(width, heigth)) return fail(error, "pnm image is empty or too big");
+    uint32_t width, height, maxval;
+    if (!r.number(&width) || !r.number(&height) || !r.number(&maxval)) return fail(error, "bad pnm header");
+    if (!size_ok(width, height)) return fail(error, "pnm image is empty or too big");
     if (maxval == 0 || maxval > 65535) return fail(error, "bad pnm maxval");
 
     // exactly one whitespace byte separates the header from binary data
@@ -220,7 +220,7 @@ bool pnm_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     }
 
     const uint32_t channels = color ? 3 : 1;
-    const size_t count = static_cast<size_t>(width) * heigth;
+    const size_t count = static_cast<size_t>(width) * height;
     const uint32_t sample_bytes = maxval > 255 ? 2 : 1;
     if (binary && static_cast<size_t>(r.end - r.p) / (channels * sample_bytes) < count) return fail(error, "truncated pnm file");
 
@@ -233,7 +233,7 @@ bool pnm_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
 
     image_t image;
     image.width = width;
-    image.heigth = heigth;
+    image.height = height;
     image.pixels.resize(count);
     for (size_t i = 0; i < count; ++i) {
         uint32_t v[3];

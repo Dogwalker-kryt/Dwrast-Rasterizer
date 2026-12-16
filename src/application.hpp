@@ -1,13 +1,15 @@
 #pragma once
 
-#include "rasterizer/dwrast_rasterizer.hpp"
+#include "rasterizer/openrast_rasterizer.hpp"
 #include "rasterizer/math/mat4.h"
 #include "obj_parser/obj_parser.h"
 #include "render/camera.hpp"
 #include "render/mesh.hpp"
 #include "render/renderer.hpp"
 #include "log.h"
+#if OPENRAST_HAVE_GTK
 #include <gtk/gtk.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -20,19 +22,21 @@
 constexpr float MESH_CREASE_ANGLE = 1.0471976f; // 60 deg
 
 struct application_t {
-    dwrast::FB2 *frame_buffer_ = nullptr;
-    dwrast::DB *depth_buffer = nullptr;
+    openrast::FB2 *frame_buffer_ = nullptr;
+    openrast::DB *depth_buffer = nullptr;
 
+#if OPENRAST_HAVE_GTK
     GtkApplication *gtk_app_ = nullptr;
     GtkWidget *window_ = nullptr;
     GtkWidget *area_ = nullptr;
+#endif
 
     bool use_gtk_ = false;
     bool write_ppm = false;
     char ppm_file_name[256];
     bool use_depth_buffer = false;
     uint64_t width = WIDTH;
-    uint64_t heigth = HEIGTH;
+    uint64_t height = HEIGHT;
 
     const char *obj_file_path = nullptr;
     mesh_t mesh{};
@@ -66,12 +70,12 @@ struct application_t {
 
 inline void free_state(application_t *state) {
     if (state->frame_buffer_) {
-        dwrast::destroy_FB2(state->frame_buffer_);
+        openrast::destroy_FB2(state->frame_buffer_);
         state->frame_buffer_ = nullptr;
     }
 
     if (state->depth_buffer) {
-        dwrast::destroy_DB(state->depth_buffer);
+        openrast::destroy_DB(state->depth_buffer);
         state->depth_buffer = nullptr;
     }
 
@@ -110,7 +114,7 @@ inline bool load_model(application_t *state) {
 
     const auto build_start = std::chrono::steady_clock::now();
     const bool built = mesh_build(&model, &library, MESH_CREASE_ANGLE, &state->mesh);
-    const size_t obj_vertexes = model.vertex_count;
+    const size_t obj_vertices = model.vertex_count;
     const size_t obj_faces = model.face_count;
     const size_t material_count = model.material_name_count;
     obj_free(&model);
@@ -123,16 +127,16 @@ inline bool load_model(application_t *state) {
 
     state->has_model = true;
     state->model_matrix = fit_model_matrix(&state->mesh);
-    state->camera.distance = fit_camera_distance(&state->camera, static_cast<float>(state->width) / static_cast<float>(state->heigth));
+    state->camera.distance = fit_camera_distance(&state->camera, static_cast<float>(state->width) / static_cast<float>(state->height));
     state->home_camera = state->camera;
 
     const mesh_t &mesh = state->mesh;
     log_info("model         " ANSI_BOLD "%s" ANSI_RESET, state->obj_file_path);
-    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " vertexes · " ANSI_RESET
+    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " vertices · " ANSI_RESET
              ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " faces · " ANSI_RESET
              ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles" ANSI_RESET,
-             obj_vertexes, obj_faces, mesh.triangle_count());
-    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " render vertexes · normals " ANSI_RESET "%s"
+             obj_vertices, obj_faces, mesh.triangle_count());
+    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " render vertices · normals " ANSI_RESET "%s"
              ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " · parsed in %.0f ms, built in %.0f ms" ANSI_RESET,
              mesh.vertex_count(),
              mesh.computed_normal_corners == 0 ? "from file" : (mesh.file_normal_corners == 0 ? "computed" : "file + computed"),
@@ -145,7 +149,7 @@ inline bool load_model(application_t *state) {
                  material_count, library.images.size(), mesh.textured() ? "" : " (none used)", materials_ms);
         for (size_t i = 0; i < library.images.size(); ++i) {
             log_info("              " ANSI_GRAY "texture " ANSI_RESET "%s" ANSI_GRAY " · %u × %u · %d mip levels" ANSI_RESET,
-                     library.image_paths[i].c_str(), library.images[i].width, library.images[i].heigth,
+                     library.image_paths[i].c_str(), library.images[i].width, library.images[i].height,
                      mesh.textured() ? mesh.textures[i + 1].levels : 0);
         }
     }
@@ -162,7 +166,7 @@ inline bool load_model(application_t *state) {
 /**
  * @brief the built in demo, 4 flat triangles without depth
  */
-inline void draw_triangles(dwrast::FB2 *fb) {
+inline void draw_triangles(openrast::FB2 *fb) {
     vertex_t v0 = {{600.0f, 180.0f, 0.0f, 1.0f}, WHITE};
     vertex_t v0_1 = {{500.0f, 180.0f, 0.0f, 1.0f}, WHITE};
     vertex_t v1 = {{500.0f, 260.0f, 0.0f, 1.0f}, WHITE};
@@ -174,10 +178,10 @@ inline void draw_triangles(dwrast::FB2 *fb) {
     triangle_t tri3 = {master_point, v0_1, v0};
     triangle_t tri4 = {master_point, v2, v0};
 
-    dwrast::fill_triangle_avx2(fb, &tri3, RED);
-    dwrast::fill_triangle_avx2(fb, &tri1, WHITE);
-    dwrast::fill_triangle_avx2(fb, &tri2, GREEN);
-    dwrast::fill_triangle_avx2(fb, &tri4, BLUE);
+    openrast::fill_triangle_avx2(fb, &tri3, RED);
+    openrast::fill_triangle_avx2(fb, &tri1, WHITE);
+    openrast::fill_triangle_avx2(fb, &tri2, GREEN);
+    openrast::fill_triangle_avx2(fb, &tri4, BLUE);
 }
 
 /**
@@ -192,8 +196,8 @@ inline void rasterize_frame(application_t *state) {
         return;
     }
 
-    dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
-    if (state->depth_buffer) dwrast::clear_DB(state->depth_buffer, INFINITY);
+    openrast::clear_buf_FB2(state->frame_buffer_, BLACK);
+    if (state->depth_buffer) openrast::clear_DB(state->depth_buffer, INFINITY);
     draw_triangles(state->frame_buffer_);
 }
 
@@ -224,7 +228,7 @@ inline void run_benchmark(application_t *state) {
               ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " shading · culling " ANSI_RESET "%s"
               ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%u" ANSI_RESET ANSI_GRAY " threads · " ANSI_RESET
               ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
-              frames, warmup_frames, state->width, state->heigth,
+              frames, warmup_frames, state->width, state->height,
               shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
               state->renderer ? state->renderer->threads() : 1u, frame_triangle_count(state));
 

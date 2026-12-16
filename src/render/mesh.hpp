@@ -9,7 +9,7 @@
 
 /**
  * @brief indexed triangle mesh ready for rendering, built once from an obj_model
- * @note every render vertex is a unique (position, normal, uv, material) combination, so vertexes on hard edges,
+ * @note every render vertex is a unique (position, normal, uv, material) combination, so vertices on hard edges,
  *       texture seams and material borders get split
  * @note triangles are wound so their geometric normal agrees with the vertex normals,
  *       counter clockwise = front side, which makes back face culling work for any closed model
@@ -42,7 +42,7 @@ struct mesh_t {
 };
 
 /**
- * @brief fan triangulates the faces, picks a normal for every corner and merges equal corners into shared vertexes
+ * @brief fan triangulates the faces, picks a normal for every corner and merges equal corners into shared vertices
  * @param library materials of the model from materials_load(), can be null
  * @param crease_angle radians, corners without a vn from the file average the normals of the faces around them
  *        that are within this angle of their own face, so a cube keeps hard edges and a sphere gets smooth

@@ -1,10 +1,12 @@
-# DwRast
+# OpenRast
 
 **A small CPU software rasterizer built from scratch in C++17.**
 
-DwRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
+OpenRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
 
 > **Status: work in progress.** This is an experimental learning project, not a complete 3D renderer or a stable graphics library. Interfaces and features may change.
+
+> **Formerly DwRast.** Until December 2026 the project was called DwRast and the repository `Dwrast-Rasterizer`; links to the old address are redirected here. Older commits and pull requests still use the old name; the executable was `dwrast_rasterizer`, the namespace `dwrast::` and the CMake options started with `DWRAST_`.
 
 ## Current features
 
@@ -14,7 +16,7 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
-- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any chroma subsampling, CMYK; pixels identical to libjpeg-turbo)
+- Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any whole-number chroma subsampling, CMYK; pixels identical to libjpeg-turbo; AVX2 inverse DCT and color conversion, a 12 MP photo takes about 70 ms on one core)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
@@ -24,16 +26,18 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 
 ## Current limitations
 
-JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
+JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs an AVX2/FMA CPU, the window needs GTK4. The rasterizer is still being developed, so output and performance may change.
 
 ## Build requirements
 
-- Linux (GTK4 is currently required by the build)
+- Linux
 - CMake 3.20 or newer
 - Ninja
-- A C++17-capable compiler, such as GCC or Clang
-- GTK4 development headers and `pkg-config`
+- A C++17-capable compiler: GCC or Clang
 - A CPU with AVX2 and FMA3 support
+- Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
+  leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
+- Optional, for `make compare`: the EGL and OpenGL headers and Mesa (`libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri`).
 
 On Debian or Ubuntu, install the build dependencies with:
 
@@ -44,8 +48,8 @@ sudo apt install build-essential cmake ninja-build pkg-config libgtk-4-dev
 ## Build
 
 ```sh
-git clone https://github.com/Dogwalker-kryt/cpu-rasterizer.git
-cd cpu-rasterizer
+git clone https://github.com/Dogwalker-kryt/OpenRast.git
+cd OpenRast
 make
 ```
 
@@ -56,18 +60,22 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
+`-DOPENRAST_GTK=OFF` builds without the window even when GTK4 is installed.
+
 Useful `make` targets:
 
 | Target | Description |
 | --- | --- |
 | `make` | Configure (if needed) and build into `build/`. |
-| `make clean` | Delete `build/` and `build-asan/`. |
+| `make clean` | Delete `build/` and the other `build-*` directories the targets below create. |
 | `make rebuild` | Clean, then build. |
 | `make gtk` | Open the real-time preview of `MODEL` with the depth buffer. |
 | `make bench` | Run the headless benchmark on `MODEL`. |
-| `make test` | Build and run the unit tests (`build/dwrast_tests`). |
+| `make test` | Build and run the unit tests (`build/openrast_tests`). |
 | `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus and a checkerboard plane) into `models/`. |
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
+| `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
+| `make compare` | Render the test models with OpenRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -76,7 +84,7 @@ make bench MODEL=models/knot_400k.obj W=1920 H=1080 FRAMES=100
 make gtk MODEL=path/to/your.obj
 ```
 
-The executable is `build/dwrast_rasterizer`.
+The executable is `build/openrast`.
 
 The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. For portable release binaries, add runtime CPU-feature dispatch or build for a documented CPU baseline in `CMakeLists.txt`.
 
@@ -85,7 +93,7 @@ The project is compiled with AVX2, FMA3, and `-march=native`; the resulting bina
 Open the interactive viewer for a model (`make gtk` does the same with a generated test model):
 
 ```sh
-./build/dwrast_rasterizer -gtk -obj model.obj
+./build/openrast -gtk -obj model.obj
 ```
 
 The model spins until you drag it. The window title shows the shading mode, the texture filter (for textured models), culling, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
@@ -106,14 +114,14 @@ The model spins until you drag it. The window title shows the shading mode, the 
 Render a single frame to a PPM file without a window:
 
 ```sh
-./build/dwrast_rasterizer -obj model.obj -w 1920 -h 1080 -shade flat -ppm model.ppm
+./build/openrast -obj model.obj -w 1920 -h 1080 -shade flat -ppm model.ppm
 ```
 
 Benchmark without a window. This renders N frames during one full camera turn and prints average, median, min, max and p99 frame times plus triangles per second:
 
 ```sh
-./build/dwrast_rasterizer -obj model.obj -bench 200
-./build/dwrast_rasterizer -obj model.obj -w 1920 -h 1080 -threads 1 -bench 100
+./build/openrast -obj model.obj -bench 200
+./build/openrast -obj model.obj -w 1920 -h 1080 -threads 1 -bench 100
 ```
 
 Without `-obj` the built-in triangle demo is drawn instead.
@@ -152,27 +160,60 @@ Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 th
 
 Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
 
+### Compared with Mesa llvmpipe
+
+[llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) is Mesa's software OpenGL driver: it JIT-compiles shaders with LLVM and renders on all cores. `make compare` renders the same mesh with the same matrices, light, shading formula, buffers and texture mip levels with both, checks that the images match and times one camera turn. Median frame times on a 4-core virtual machine (Intel Xeon, 2.1 GHz), smooth shading, OpenRast / llvmpipe:
+
+| Scene | Size | 1 thread | 4 threads |
+| --- | --- | --- | --- |
+| torus, 2.3k triangles | 1920 × 1080 | 4.2 / 6.8 ms (**1.6×**) | 2.1 / 3.5 ms (**1.7×**) |
+| textured torus, 4.1k triangles | 1920 × 1080 | 11.3 / 14.2 ms (**1.3×**) | 3.8 / 5.8 ms (**1.5×**) |
+| knot, 102k triangles | 1920 × 1080 | 13.7 / 41.1 ms (**3.0×**) | 5.4 / 26.4 ms (**4.9×**) |
+| knot, 410k triangles | 1920 × 1080 | 31.1 / 107.7 ms (**3.5×**) | 12.6 / 46.9 ms (**3.7×**) |
+| textured torus, close-up | 3840 × 2160 | 132.9 / 135.0 ms (**1.0×**) | 39.6 / 46.4 ms (**1.2×**) |
+
+OpenRast is faster in 33 of the 34 configurations: by 2.2× to 6.2× on the big meshes, where llvmpipe transforms the vertices on one thread, and by 1.2× to 1.7× where the time goes into the pixels. In the last one, a textured close-up in 4K on one thread, both are level within 2 %; textures are where the two are closest. Method, all results and caveats: [bench/RESULTS.md](bench/RESULTS.md).
+
 ## Tests
 
 ```sh
 make test
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
+
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
 
 For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`).
 
+### Fuzzing
+
+Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling, from near and far. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
+
+```sh
+make fuzz FUZZER=model FUZZ_TIME=600
+```
+
+The seeds come from the test data (`tests/fuzz/make_seeds.py`), what the fuzzer learns stays in `build-fuzz/corpus-<name>/` for the next run, and inputs that crash are written to `build-fuzz/`. Fixed so far: a face index of `-9223372036854775808` overflowed when it was negated, and coordinates or colors near the float limit made NaN colors that were converted to integers.
+
 ## Project layout
 
 ```text
+bench/
+├── compare_llvmpipe.cpp            # The same frames with OpenRast and with Mesa llvmpipe: image check and timing
+├── run_compare.sh                  # Runs the check and every configuration of RESULTS.md (make compare)
+├── report.py                       # Turns the timings into the tables of RESULTS.md
+└── RESULTS.md                      # OpenRast vs. llvmpipe: method and results
 scripts/
 ├── gen_test_models.py              # Generates the test OBJ models
 ├── gen_image_fixtures.py           # Generates the image decoder test files
-└── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
+├── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
+└── idct_bound.py                   # Input limits of the 32 bit JPEG inverse DCT
 tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
 ├── test_image.cpp                  # Image decoder tests
 ├── test_texture.cpp                # Texture, sampler and material tests
+├── fuzz/                           # libFuzzer targets (make fuzz) and their seeds
 └── data/                           # Test images and materials
 src/
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark
@@ -195,7 +236,7 @@ src/
     ├── boundingbox/                # Triangle bounds
     ├── math/                       # Small math helpers and 4x4 matrices
     ├── vector/                     # Vector and triangle types/utilities
-    └── dwrast_rasterizer.hpp       # Line and demo triangle rasterization
+    └── openrast_rasterizer.hpp     # Line and demo triangle rasterization
 ```
 
 ## Development direction
@@ -212,5 +253,5 @@ It's licensed under the GPL-3.0 licence
 
 ## Project links
 
-- [Source repository](https://github.com/Dogwalker-kryt/dwrast-rasterizer)
-- [Report a bug or request a feature](https://github.com/Dogwalker-kryt/dwrast-rasterizer/issues)
+- [Source repository](https://github.com/Dogwalker-kryt/OpenRast)
+- [Report a bug or request a feature](https://github.com/Dogwalker-kryt/OpenRast/issues)

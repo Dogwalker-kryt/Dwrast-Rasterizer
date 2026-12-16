@@ -17,14 +17,14 @@ enum shade_mode_t : uint8_t {
 const char *shade_mode_name(shade_mode_t mode);
 
 /**
- * @return false if name isnt one of "flat", "smooth", "normals"
+ * @return false if name isn't one of "flat", "smooth", "normals"
  */
 bool shade_mode_parse(const char *name, shade_mode_t *mode);
 
 const char *texture_filter_name(texture_filter_t filter);
 
 /**
- * @return false if name isnt one of "nearest", "bilinear", "trilinear"
+ * @return false if name isn't one of "nearest", "bilinear", "trilinear"
  */
 bool texture_filter_parse(const char *name, texture_filter_t *filter);
 
@@ -59,7 +59,7 @@ public:
      * @param clear_color when set fb gets cleared to it and db to infinity first, faster than clearing them
      *        yourself because every thread clears its own tiles. without it they keep what they have
      */
-    void render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
+    void render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                      const camera_t *camera, const render_settings_t *settings, const color_t *clear_color);
 
 private:

@@ -13,13 +13,13 @@
 #include <cstdint>
 #include <cstdlib>
 
-namespace dwrast {
+namespace openrast {
 
-    static inline bool clip_triangle_bbox(const dwrast::FB2 *fb, bounding_box_t *bbox) {
-        if (!fb || !fb->buffer || fb->width == 0 || fb->heigth == 0) return false;
+    static inline bool clip_triangle_bbox(const openrast::FB2 *fb, bounding_box_t *bbox) {
+        if (!fb || !fb->buffer || fb->width == 0 || fb->height == 0) return false;
 
         const int32_t max_x = static_cast<int32_t>(std::min<uint32_t>(fb->width - 1, INT32_MAX - 1));
-        const int32_t max_y = static_cast<int32_t>(std::min<uint32_t>(fb->heigth - 1, INT32_MAX - 1));
+        const int32_t max_y = static_cast<int32_t>(std::min<uint32_t>(fb->height - 1, INT32_MAX - 1));
         bbox->min_x = std::max<int32_t>(bbox->min_x, 0);
         bbox->min_y = std::max<int32_t>(bbox->min_y, 0);
         bbox->max_x = std::min<int32_t>(bbox->max_x, max_x);
@@ -69,7 +69,7 @@ namespace dwrast {
     /**
      * @brief draws line between 2 points to fb
      */
-    static inline void draw_line(dwrast::FB2 *fb, rpixel_t P0, rpixel_t P1, color_t color) {
+    static inline void draw_line(openrast::FB2 *fb, rpixel_t P0, rpixel_t P1, color_t color) {
         if (!fb || !fb->buffer) return;
 
         int64_t x = P0.x;
@@ -84,7 +84,7 @@ namespace dwrast {
 
         while (true) {
             if (x >= 0 && y >= 0 && static_cast<uint64_t>(x) < fb->width &&
-                static_cast<uint64_t>(y) < fb->heigth) {
+                static_cast<uint64_t>(y) < fb->height) {
                 const size_t index = static_cast<size_t>(y) * fb->width + static_cast<size_t>(x);
                 set_pixel_pointer_FB2(&fb->buffer[index], color);
             }
@@ -106,10 +106,10 @@ namespace dwrast {
     /**
      * @brief fills all pixels in triangle with color
      * @param fb framebuffer
-     * @param triangle is not checkd internaly, must be checked externaly
+     * @param triangle is not checked internally, must be checked externally
      * @param color the color
      */
-    static inline void fill_triangle(dwrast::FB2 *fb, triangle_t *triangle, const color_t color) {
+    static inline void fill_triangle(openrast::FB2 *fb, triangle_t *triangle, const color_t color) {
         if (!fb || !triangle || triangle_is_degen(triangle)) return;
         bounding_box_t bbox = calculate_boundingbox(triangle);
         if (!clip_triangle_bbox(fb, &bbox)) return;
@@ -126,11 +126,11 @@ namespace dwrast {
     /**
      * @brief fills all pixels in triangle with color using AVX2
      * @param fb framebuffer
-     * @param triangle is not checkd internaly, must be checked externaly
+     * @param triangle is not checked internally, must be checked externally
      * @param color the color
-     * @warning every parameter must be validated by the caller, the function it self doesnt check them
+     * @warning every parameter must be validated by the caller, the function itself doesn't check them
      */
-    static inline void fill_triangle_avx2(dwrast::FB2 *fb, triangle_t *triangle, const color_t color) {
+    static inline void fill_triangle_avx2(openrast::FB2 *fb, triangle_t *triangle, const color_t color) {
         bounding_box_t bbox = calculate_boundingbox(triangle);
         if (!clip_triangle_bbox(fb, &bbox)) return;
 
@@ -143,16 +143,16 @@ namespace dwrast {
      * @param db depth buffer, same size as fb
      * @param triangle screen space x, y and NDC depth in z
      * @param color the color
-     * @warning every parameter must be validated by the caller, the function it self doesnt check them
+     * @warning every parameter must be validated by the caller, the function itself doesn't check them
      */
-    static inline void fill_triangle_depth_avx2(dwrast::FB2 *fb, dwrast::DB *db, triangle_t *triangle, const color_t color) {
+    static inline void fill_triangle_depth_avx2(openrast::FB2 *fb, openrast::DB *db, triangle_t *triangle, const color_t color) {
         bounding_box_t bbox = calculate_boundingbox(triangle);
         if (!clip_triangle_bbox(fb, &bbox)) return;
 
         simd::fill_triangle_8x8_depth(fb, db, triangle, bbox, color);
     }
 
-    static inline void draw_triangle(dwrast::FB2 *fb, triangle_t *triangle, color_t fill_color, color_t outline_color) {
+    static inline void draw_triangle(openrast::FB2 *fb, triangle_t *triangle, color_t fill_color, color_t outline_color) {
         if (!fb || !fb->buffer || !triangle) return;
         fill_triangle_avx2(fb, triangle, fill_color);
         

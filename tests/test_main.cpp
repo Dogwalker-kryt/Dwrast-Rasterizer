@@ -4,6 +4,7 @@
  */
 
 #include "../src/rasterizer/simd/triangle_shaded_avx2.hpp"
+#include "../src/render/camera.hpp"
 #include "../src/render/mesh.hpp"
 #include "../src/render/renderer.hpp"
 #include "../src/render/shading.hpp"
@@ -13,12 +14,13 @@
 #include <memory>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
 
-using dwrast::simd::pixel_rect_t;
-using dwrast::simd::raster_triangle_t;
+using openrast::simd::pixel_rect_t;
+using openrast::simd::raster_triangle_t;
 
 int g_checks = 0;
 int g_failures = 0;
@@ -29,18 +31,18 @@ int g_failures = 0;
 static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vector<int> &hits) {
     raster_triangle_t<0> tri{};
     for (int k = 0; k < 3; ++k) {
-        tri.x[k] = dwrast::simd::snap_to_subpixel(x[k]);
-        tri.y[k] = dwrast::simd::snap_to_subpixel(y[k]);
+        tri.x[k] = openrast::simd::snap_to_subpixel(x[k]);
+        tri.y[k] = openrast::simd::snap_to_subpixel(y[k]);
         tri.z[k] = 0.0f;
         tri.inv_w[k] = 1.0f;
     }
 
-    const double area = dwrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
+    const double area = openrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
     pixel_rect_t bounds;
-    if (area == 0.0 || !dwrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
+    if (area == 0.0 || !openrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
 
     const flat_shader_t shader{_mm256_set1_epi32(-1)};
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
+    openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
 
     // the fill never writes outside bounds, so only that part has to be counted and cleared
     for (int32_t py = bounds.min_y; py <= bounds.max_y; ++py) {
@@ -57,7 +59,7 @@ static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vecto
  * @brief rasterizes a jittered grid of triangles that covers more than the whole framebuffer,
  *        one triangle at a time, and checks that every pixel got hit by exactly one triangle
  * @param snap rounds every vertex to a multiple of snap pixels (0 = no rounding), with 0.5 lots of
- *        vertexes and edges go exactly through pixel centers, which is where the top left rule matters
+ *        vertices and edges go exactly through pixel centers, which is where the top left rule matters
  */
 static void test_watertight_grid(const char *name, const uint32_t W, const uint32_t H, const float snap, const uint32_t seed) {
     constexpr int CELLS = 9;
@@ -65,7 +67,7 @@ static void test_watertight_grid(const char *name, const uint32_t W, const uint3
 
     buffers_t buf(W, H);
     std::mt19937 rng(seed);
-    // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that dont overlap
+    // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that don't overlap
     std::uniform_real_distribution<float> jitter(-0.2f * CELL, 0.2f * CELL);
     std::bernoulli_distribution coin(0.5);
 
@@ -147,8 +149,8 @@ static void test_watertight_fan(const char *name, const float cx, const float cy
     float rim_y[SLICES];
     for (int s = 0; s < SLICES; ++s) {
         const float a = 6.28318530718f * s / SLICES;
-        rim_x[s] = dwrast::simd::snap_to_subpixel(cx + radius * std::cos(a));
-        rim_y[s] = dwrast::simd::snap_to_subpixel(cy + radius * std::sin(a));
+        rim_x[s] = openrast::simd::snap_to_subpixel(cx + radius * std::cos(a));
+        rim_y[s] = openrast::simd::snap_to_subpixel(cy + radius * std::sin(a));
     }
 
     for (int s = 0; s < SLICES; ++s) {
@@ -203,10 +205,10 @@ static void test_perspective_interpolation() {
         tri.var[k][0] = v[k];
     }
 
-    const double area = dwrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
+    const double area = openrast::simd::triangle_area_exact(x[0], y[0], x[1], y[1], x[2], y[2]);
     pixel_rect_t bounds;
-    dwrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
-    dwrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, passthrough_shader_t{});
+    openrast::simd::triangle_pixel_bounds(x[0], y[0], x[1], y[1], x[2], y[2], buf.rect(), &bounds);
+    openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, passthrough_shader_t{});
 
     int checked = 0;
     double worst = 0.0;
@@ -282,7 +284,7 @@ static void test_mesh_cube_mixed_winding() {
 
     CHECK(mesh.triangle_count() == 12, "mixed cube: %zu triangles", mesh.triangle_count());
     // 90 deg edges are sharper than the crease angle, every corner of every face needs its own normal
-    CHECK(mesh.vertex_count() == 24, "mixed cube: %zu render vertexes, expected 24", mesh.vertex_count());
+    CHECK(mesh.vertex_count() == 24, "mixed cube: %zu render vertices, expected 24", mesh.vertex_count());
     CHECK(mesh.reoriented_triangles == 4, "mixed cube: %zu triangles flipped, expected the 2 wrong quads", mesh.reoriented_triangles);
     CHECK(count_misoriented(mesh) == 0, "mixed cube: %d triangles wound against their normals", count_misoriented(mesh));
     CHECK(count_outward(mesh) == 24, "mixed cube: %d of 24 normals point out, the majority was outward", count_outward(mesh));
@@ -337,7 +339,7 @@ static void test_mesh_smooth_sphere() {
     const size_t positions = model.vertex_count;
     obj_free(&model);
 
-    CHECK(mesh.vertex_count() == positions, "sphere: %zu render vertexes for %zu positions, smooth vertexes should be shared", mesh.vertex_count(), positions);
+    CHECK(mesh.vertex_count() == positions, "sphere: %zu render vertices for %zu positions, smooth vertices should be shared", mesh.vertex_count(), positions);
     CHECK(count_misoriented(mesh) == 0, "sphere: %d triangles wound against their normals", count_misoriented(mesh));
 
     float worst = 0.0f;
@@ -483,11 +485,11 @@ static mesh_t build_textured_soup(const std::string &text) {
 
     image_t checker;
     checker.width = 16;
-    checker.heigth = 16;
+    checker.height = 16;
     for (uint32_t i = 0; i < 256; ++i) checker.pixels.push_back(((i / 16 + i % 16) / 2) % 2 ? 0xFFF0E0D0u : 0xFF203040u);
     image_t gradient;
     gradient.width = 37;
-    gradient.heigth = 23;
+    gradient.height = 23;
     for (uint32_t i = 0; i < 37 * 23; ++i) gradient.pixels.push_back(0xFF000000u | (i % 37 * 7) << 16 | (i / 37 * 11) << 8 | (i * 13 & 0xFF));
     library.images = {checker, gradient};
 
@@ -594,7 +596,7 @@ static void test_threads_match_single() {
  */
 static void test_threads_match_single_textured() {
     const mesh_t mesh = build_textured_soup(soup_obj_text(8, true));
-    CHECK(mesh.textured() && mesh.textures.size() == 3 && !mesh.uniform_color, "textured soup: isnt textured");
+    CHECK(mesh.textured() && mesh.textures.size() == 3 && !mesh.uniform_color, "textured soup: isn't textured");
 
     std::vector<render_settings_t> settings_list;
     for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {
@@ -621,8 +623,54 @@ static void test_threads_match_single_textured() {
     CHECK(white_mismatched == 0, "threads: %d of %d uniform textured renders differ from the single threaded one", white_mismatched, cases);
 }
 
+/**
+ * @brief inputs the fuzzer found undefined behavior with (the asan build has ubsan, which reports it)
+ */
+static void test_hostile_input() {
+    // nan, -inf and inf colors: clamped like pack_rgb() does, nan becomes 0 instead of an undefined conversion
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const color_t color = rgb_to_color({nan, -INFINITY, INFINITY});
+    CHECK(color == 0xFF0000FFu, "hostile: rgb_to_color(nan, -inf, inf) is %08x, expected ff0000ff", color);
+
+    // face indexes at the ends of long: -LONG_MIN overflows, they have to be rejected like any index out of range
+    const char *triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    for (const char *face : {"f -9223372036854775808 1 2\n", "f 9223372036854775807 1 2\n", "f 1 2 -99999999999999999999\n"}) {
+        obj_model model{};
+        const std::string text = std::string(triangle) + face;
+        CHECK(!load_obj_text(text.c_str(), &model), "hostile: \"%.30s\" was accepted", face);
+        obj_free(&model);
+    }
+    obj_model ok{};
+    CHECK(load_obj_text((std::string(triangle) + "f -3 -2 -1\n").c_str(), &ok) && ok.face_count == 1, "hostile: negative indexes broke");
+    obj_free(&ok);
+
+    // the parser refuses nan and inf, but finite values near FLT_MAX overflow to inf in sums and give nan in the
+    // model matrix, the normals and the colors: such a model draws something or nothing, but never crashes
+    obj_model model{};
+    const char *text =
+        "v 0 0 0 3e38 0.5 1\nv 1 0 0 3e38 3e38 0\nv 0 1 0 -3e38 1 3e38\nv 3e38 3e38 0\nv -3e38 0 3e38\nv 0 0 -3e38\n"
+        "f 1 2 3\nf 1 2 4\nf 1 4 5\nf 2 3 6\nf 4 5 6\n";
+    CHECK(load_obj_text(text, &model), "hostile: the huge model did not parse");
+    mesh_t mesh;
+    CHECK(mesh_build(&model, nullptr, 1.0471976f, &mesh), "hostile: mesh_build failed");
+    obj_free(&model);
+    buffers_t buffers(64, 48);
+    renderer_t renderer(2);
+    const mat4f_t matrix = fit_model_matrix(&mesh);
+    for (int shade = 0; shade < SHADE_MODE_COUNT; ++shade) {
+        for (const float distance : {0.3f, 3.0f}) {
+            camera_t camera;
+            camera.distance = distance;
+            render_settings_t settings;
+            settings.shade = static_cast<shade_mode_t>(shade);
+            const color_t clear = 0xFF000000u;
+            renderer.render_mesh(buffers.fb, buffers.db, &mesh, &matrix, &camera, &settings, &clear);
+        }
+    }
+}
+
 int main() {
-    printf("dwrast tests\n");
+    printf("openrast tests\n");
 
     for (uint32_t seed = 1; seed <= 20; ++seed) {
         test_watertight_grid("small grid, random", 61, 47, 0.0f, seed);
@@ -647,6 +695,7 @@ int main() {
     test_clipping_floor();
     test_threads_match_single();
     test_threads_match_single_textured();
+    test_hostile_input();
     run_image_tests();
     run_texture_tests();
 

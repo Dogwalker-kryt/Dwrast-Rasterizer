@@ -89,21 +89,21 @@ void downsample_box(const uint32_t *src, const uint32_t sw, const uint32_t sh, u
 
 texture_t texture_build(const image_t &image) {
     // the samplers index level 0 without checks, it must have a texel
-    if (image.width == 0 || image.heigth == 0 || image.pixels.size() != static_cast<size_t>(image.width) * image.heigth) {
+    if (image.width == 0 || image.height == 0 || image.pixels.size() != static_cast<size_t>(image.width) * image.height) {
         return texture_white();
     }
 
     texture_t texture;
     texture.width = image.width;
-    texture.heigth = image.heigth;
+    texture.height = image.height;
 
     size_t total = 0;
     uint32_t w = image.width;
-    uint32_t h = image.heigth;
+    uint32_t h = image.height;
     for (;;) {
         texture.level_offset[texture.levels] = static_cast<int32_t>(total);
         texture.level_width[texture.levels] = static_cast<int32_t>(w);
-        texture.level_heigth[texture.levels] = static_cast<int32_t>(h);
+        texture.level_height[texture.levels] = static_cast<int32_t>(h);
         texture.levels++;
         total += static_cast<size_t>(w) * h;
         if ((w == 1 && h == 1) || texture.levels == TEXTURE_MAX_LEVELS) break;
@@ -118,9 +118,9 @@ texture_t texture_build(const image_t &image) {
         const uint32_t *src = &texture.texels[static_cast<size_t>(texture.level_offset[level - 1])];
         uint32_t *dst = &texture.texels[static_cast<size_t>(texture.level_offset[level])];
         const uint32_t sw = static_cast<uint32_t>(texture.level_width[level - 1]);
-        const uint32_t sh = static_cast<uint32_t>(texture.level_heigth[level - 1]);
+        const uint32_t sh = static_cast<uint32_t>(texture.level_height[level - 1]);
         const uint32_t dw = static_cast<uint32_t>(texture.level_width[level]);
-        const uint32_t dh = static_cast<uint32_t>(texture.level_heigth[level]);
+        const uint32_t dh = static_cast<uint32_t>(texture.level_height[level]);
 
         const bool even = (sw == 1 || sw % 2 == 0) && (sh == 1 || sh % 2 == 0);
         if (even) {
@@ -136,7 +136,7 @@ texture_t texture_build(const image_t &image) {
 texture_t texture_white() {
     image_t white;
     white.width = 1;
-    white.heigth = 1;
+    white.height = 1;
     white.pixels = {0xFFFFFFFFu};
     return texture_build(white);
 }
