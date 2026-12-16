@@ -137,7 +137,7 @@ __always_inline void fill_triangle_8x8(FB2 *fb, const triangle_t *triangle, cons
  * @brief same as fill_triangle_8x8 but with depth testing against db
  * @note triangle pos.z must already be the NDC depth (z / w), it gets linearly
  *       interpolated in screen space which is correct for z / w
- * @warning db must have the same width and heigth as fb
+ * @warning db must have the same width and height as fb
  */
 __always_inline void fill_triangle_8x8_depth(FB2 *fb, DB *db, const triangle_t *triangle, const bounding_box_t bbox, const color_t color) {
     const vec2f_t a{triangle->v0.pos.x, triangle->v0.pos.y};

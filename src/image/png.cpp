@@ -26,7 +26,7 @@ constexpr pass_t NOT_INTERLACED = {0, 0, 1, 1};
 
 struct header_t {
     uint32_t width;
-    uint32_t heigth;
+    uint32_t height;
     uint8_t depth;
     uint8_t color_type;
     bool interlaced;
@@ -75,14 +75,14 @@ bool valid_depth(const uint8_t color_type, const uint8_t depth) {
 }
 
 uint32_t pass_width(const header_t &h, const pass_t &p) { return h.width > p.x0 ? (h.width - p.x0 + p.dx - 1) / p.dx : 0; }
-uint32_t pass_heigth(const header_t &h, const pass_t &p) { return h.heigth > p.y0 ? (h.heigth - p.y0 + p.dy - 1) / p.dy : 0; }
+uint32_t pass_height(const header_t &h, const pass_t &p) { return h.height > p.y0 ? (h.height - p.y0 + p.dy - 1) / p.dy : 0; }
 
 /**
  * @brief bytes of filtered data the pass takes, 0 when it has no pixels at all
  */
 size_t pass_bytes(const header_t &h, const pass_t &p) {
     const uint32_t w = pass_width(h, p);
-    const uint32_t rows = pass_heigth(h, p);
+    const uint32_t rows = pass_height(h, p);
     if (w == 0 || rows == 0) return 0;
     return static_cast<size_t>(rows) * (1 + h.row_bytes(w));
 }
@@ -233,15 +233,15 @@ bool png_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
         if (std::memcmp(type, "IHDR", 4) == 0) {
             if (have_header || length != 13) return fail(error, "bad png header");
             h.width = read_u32(body);
-            h.heigth = read_u32(body + 4);
+            h.height = read_u32(body + 4);
             h.depth = body[8];
             h.color_type = body[9];
             if (body[10] != 0 || body[11] != 0 || body[12] > 1) return fail(error, "unknown png compression, filter or interlace method");
             h.interlaced = body[12] == 1;
             if (!valid_depth(h.color_type, h.depth)) return fail(error, "bad png color type or bit depth");
-            if (h.width == 0 || h.heigth == 0) return fail(error, "png image has no pixels");
-            if (h.width > IMAGE_MAX_SIDE || h.heigth > IMAGE_MAX_SIDE ||
-                static_cast<uint64_t>(h.width) * h.heigth > IMAGE_MAX_PIXELS) {
+            if (h.width == 0 || h.height == 0) return fail(error, "png image has no pixels");
+            if (h.width > IMAGE_MAX_SIDE || h.height > IMAGE_MAX_SIDE ||
+                static_cast<uint64_t>(h.width) * h.height > IMAGE_MAX_PIXELS) {
                 return fail(error, "png image is too big");
             }
             have_header = true;
@@ -294,8 +294,8 @@ bool png_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
 
     image_t image;
     image.width = h.width;
-    image.heigth = h.heigth;
-    image.pixels.assign(static_cast<size_t>(h.width) * h.heigth, 0);
+    image.height = h.height;
+    image.pixels.assign(static_cast<size_t>(h.width) * h.height, 0);
 
     const size_t stride = h.filter_stride();
     std::vector<uint8_t> zeros(h.row_bytes(h.width), 0);
@@ -305,7 +305,7 @@ bool png_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
     for (int pass_index = 0; pass_index < pass_count; ++pass_index) {
         const pass_t &p = h.interlaced ? ADAM7[pass_index] : NOT_INTERLACED;
         const uint32_t w = pass_width(h, p);
-        const uint32_t rows = pass_heigth(h, p);
+        const uint32_t rows = pass_height(h, p);
         if (w == 0 || rows == 0) continue;
 
         const size_t length = h.row_bytes(w);

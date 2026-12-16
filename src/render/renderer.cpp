@@ -51,7 +51,7 @@ bool texture_filter_parse(const char *name, texture_filter_t *filter) {
 namespace {
 
 /**
- * @brief per vertex buffers, kept between frames so rendering doesnt allocate every frame
+ * @brief per vertex buffers, kept between frames so rendering doesn't allocate every frame
  */
 struct render_scratch_t {
     std::vector<vec4f_t> screen;    // x and y in pixels, NDC depth, 1 / w. only set when in front of the near plane
@@ -72,14 +72,14 @@ enum outcode_bits : uint16_t {
     OUT_GUARD_TOP = 1 << 9,
 };
 
-// all 3 vertexes outside the same one of these planes = the triangle cant be visible
+// all 3 vertices outside the same one of these planes = the triangle can't be visible
 constexpr uint16_t REJECT_MASK = OUT_LEFT | OUT_RIGHT | OUT_BOTTOM | OUT_TOP | OUT_NEAR | OUT_FAR;
 
 // any vertex outside one of these = the triangle has to be clipped before it can be rasterized
 constexpr uint16_t CLIP_MASK = OUT_NEAR | OUT_GUARD_LEFT | OUT_GUARD_RIGHT | OUT_GUARD_BOTTOM | OUT_GUARD_TOP;
 constexpr uint16_t CLIP_PLANES[] = {OUT_NEAR, OUT_GUARD_LEFT, OUT_GUARD_RIGHT, OUT_GUARD_BOTTOM, OUT_GUARD_TOP};
 
-// vertexes can be this many half viewports away from the center before the triangle gets clipped against
+// vertices can be this many half viewports away from the center before the triangle gets clipped against
 // the guard band. triangles poking a bit out of the screen skip clipping, huge ones keep the edge math precise
 constexpr float GUARD_BAND = 4.0f;
 
@@ -139,29 +139,29 @@ struct frame_t {
     mat3f_t normal_matrix; // model space -> view space, without the scale
     light_t light;
     float half_width;
-    float half_heigth;
+    float half_height;
     bool cull_backfaces;
 };
 
 /**
  * @return x and y in pixels snapped to the subpixel grid, NDC depth, 1 / w
  */
-__always_inline vec4f_t project_to_screen(const vec4f_t c, const float half_width, const float half_heigth) {
+__always_inline vec4f_t project_to_screen(const vec4f_t c, const float half_width, const float half_height) {
     const float inv_w = 1.0f / c.w;
     return {
         dwrast::simd::snap_to_subpixel((c.x * inv_w + 1.0f) * half_width),
-        dwrast::simd::snap_to_subpixel((1.0f - c.y * inv_w) * half_heigth),
+        dwrast::simd::snap_to_subpixel((1.0f - c.y * inv_w) * half_height),
         c.z * inv_w,
         inv_w
     };
 }
 
-void transform_vertexes(const frame_t &frame, const bool need_normals, render_scratch_t *scratch, const size_t first, const size_t last) {
+void transform_vertices(const frame_t &frame, const bool need_normals, render_scratch_t *scratch, const size_t first, const size_t last) {
     // local copies, the stores below could alias frame as far as the compiler knows and it would reload them every vertex
     const mat4f_t mvp = frame.mvp;
     const mat3f_t normal_matrix = frame.normal_matrix;
     const float half_width = frame.half_width;
-    const float half_heigth = frame.half_heigth;
+    const float half_height = frame.half_height;
     const vec3f_t *positions = frame.mesh->positions.data();
     const vec3f_t *normals = frame.mesh->normals.data();
     vec4f_t *screen = scratch->screen.data();
@@ -174,7 +174,7 @@ void transform_vertexes(const frame_t &frame, const bool need_normals, render_sc
         const uint16_t code = compute_outcode(c);
 
         outcodes[i] = code;
-        if (!(code & OUT_NEAR)) screen[i] = project_to_screen(c, half_width, half_heigth);
+        if (!(code & OUT_NEAR)) screen[i] = project_to_screen(c, half_width, half_height);
         if (need_normals) view_normals[i] = mat3f_mul_vec3f(normal_matrix, normals[i]);
     }
 }
@@ -485,7 +485,7 @@ __attribute__((noinline, cold)) void clip_triangle(const frame_t &frame, const P
 
     const clip_vertex_t<N> *poly = buffers[current];
     vec4f_t screen[MAX_CLIPPED_VERTEXES];
-    for (int k = 0; k < count; ++k) screen[k] = project_to_screen(poly[k].pos, frame.half_width, frame.half_heigth);
+    for (int k = 0; k < count; ++k) screen[k] = project_to_screen(poly[k].pos, frame.half_width, frame.half_height);
 
     // the clipped polygon is convex, fan it out from its first corner
     for (int k = 1; k + 1 < count; ++k) {
@@ -716,7 +716,7 @@ unsigned renderer_t::threads() const {
 
 void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                              const camera_t *camera, const render_settings_t *settings, const color_t *clear_color) {
-    if (fb->width == 0 || fb->heigth == 0) return;
+    if (fb->width == 0 || fb->height == 0) return;
 
     thread_pool_t &pool = state_->pool;
     render_scratch_t *scratch = &state_->scratch;
@@ -727,7 +727,7 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
         dwrast::clear_DB(db, INFINITY);
     }
 
-    const pixel_rect_t screen = {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->heigth) - 1};
+    const pixel_rect_t screen = {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->height) - 1};
     const tile_grid_t grid = tile_grid_t::make(screen);
 
     const size_t vertex_count = mesh->vertex_count();
@@ -742,7 +742,7 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
         return;
     }
 
-    const float aspect = static_cast<float>(fb->width) / static_cast<float>(fb->heigth);
+    const float aspect = static_cast<float>(fb->width) / static_cast<float>(fb->height);
     const mat4f_t model_view = mat4f_mul(camera_view(camera), *model_matrix);
     frame_t frame{};
     frame.mvp = mat4f_mul(camera_projection(camera, aspect), model_view);
@@ -752,7 +752,7 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
     frame.scratch = scratch;
     frame.light = default_light();
     frame.half_width = static_cast<float>(fb->width) * 0.5f;
-    frame.half_heigth = static_cast<float>(fb->heigth) * 0.5f;
+    frame.half_height = static_cast<float>(fb->height) * 0.5f;
     frame.cull_backfaces = settings->cull_backfaces;
 
     // the model matrix only scales uniformly and the view only rotates, so the normal matrix is
@@ -772,10 +772,10 @@ void renderer_t::render_mesh(dwrast::FB2 *fb, dwrast::DB *db, const mesh_t *mesh
         const size_t blocks = (vertex_count + VERTEX_BLOCK - 1) / VERTEX_BLOCK;
         pool.parallel_for(blocks, [&](const size_t block, unsigned) {
             const size_t first = block * VERTEX_BLOCK;
-            transform_vertexes(frame, need_normals, scratch, first, std::min(first + VERTEX_BLOCK, vertex_count));
+            transform_vertices(frame, need_normals, scratch, first, std::min(first + VERTEX_BLOCK, vertex_count));
         });
     } else {
-        transform_vertexes(frame, need_normals, scratch, 0, vertex_count);
+        transform_vertices(frame, need_normals, scratch, 0, vertex_count);
     }
 
     std::vector<bin_chunk_t> &chunks = state_->chunks;

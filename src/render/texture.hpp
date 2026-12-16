@@ -20,14 +20,14 @@ constexpr int TEXTURE_MAX_LEVELS = 16;
  */
 struct texture_t {
     uint32_t width = 0;
-    uint32_t heigth = 0;
+    uint32_t height = 0;
     int levels = 0;
     std::vector<uint32_t> texels;
 
     // per level, laid out for the sampler: two 8 lane registers hold all 16 levels
     alignas(32) int32_t level_offset[TEXTURE_MAX_LEVELS] = {};
     alignas(32) int32_t level_width[TEXTURE_MAX_LEVELS] = {};
-    alignas(32) int32_t level_heigth[TEXTURE_MAX_LEVELS] = {};
+    alignas(32) int32_t level_height[TEXTURE_MAX_LEVELS] = {};
 };
 
 /**

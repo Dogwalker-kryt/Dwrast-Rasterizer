@@ -1,6 +1,6 @@
 /*
  * Encodes and decodes jpeg files with the system's libjpeg-turbo, for scripts/gen_image_fixtures.py.
- * The encoder can write what the image libraries in python cant: any sampling factors, component ids and
+ * The encoder can write what the image libraries in python can't: any sampling factors, component ids and
  * color spaces, scan scripts, restart intervals, arithmetic coding, files without a JFIF or Adobe marker.
  * Not part of the build, the script compiles it: cc jpeg_fixture_tool.c -ljpeg
  *
@@ -81,7 +81,7 @@ static int encode(const int argc, char **argv) {
     const size_t size = (size_t)width * height * components;
     unsigned char *pixels = malloc(size);
     FILE *in = fopen(argv[2], "rb");
-    if (!pixels || !in || fread(pixels, 1, size, in) != size) die("cant read", argv[2]);
+    if (!pixels || !in || fread(pixels, 1, size, in) != size) die("can't read", argv[2]);
     fclose(in);
 
     struct jpeg_compress_struct cinfo;
@@ -89,7 +89,7 @@ static int encode(const int argc, char **argv) {
     cinfo.err = jpeg_std_error(&jerr);
     jpeg_create_compress(&cinfo);
     FILE *out = fopen(argv[6], "wb");
-    if (!out) die("cant write", argv[6]);
+    if (!out) die("can't write", argv[6]);
     jpeg_stdio_dest(&cinfo, out);
 
     cinfo.image_width = (JDIMENSION)width;
@@ -187,7 +187,7 @@ static void put_u32(FILE *f, const uint32_t v) {
 static int decode(const int argc, char **argv) {
     if (argc < 4) die("decode needs <in.jpg> <raw>", NULL);
     FILE *in = fopen(argv[2], "rb");
-    if (!in) die("cant read", argv[2]);
+    if (!in) die("can't read", argv[2]);
 
     struct jpeg_decompress_struct cinfo;
     struct jpeg_error_mgr jerr;
@@ -198,7 +198,7 @@ static int decode(const int argc, char **argv) {
     jpeg_start_decompress(&cinfo);
 
     FILE *out = fopen(argv[3], "wb");
-    if (!out) die("cant write", argv[3]);
+    if (!out) die("can't write", argv[3]);
     put_u32(out, cinfo.output_width);
     put_u32(out, cinfo.output_height);
     put_u32(out, (uint32_t)cinfo.output_components);

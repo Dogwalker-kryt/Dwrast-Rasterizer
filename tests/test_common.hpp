@@ -46,7 +46,7 @@ struct buffers_t {
     }
 
     dwrast::simd::pixel_rect_t rect() const {
-        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->heigth) - 1};
+        return {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->height) - 1};
     }
 };
 

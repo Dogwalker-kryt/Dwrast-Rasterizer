@@ -3,9 +3,9 @@
 #include "Framebuffer/Framebuffer.hpp"
 
 #define WIDTH 1000
-#define HEIGTH 500
+#define HEIGHT 500
 
-using FB = dwrast::Framebuffer<WIDTH, HEIGTH>;
+using FB = dwrast::Framebuffer<WIDTH, HEIGHT>;
 
-// template<uint64_t width, uint64_t heigth>
-// using FB2 = dwrast::Framebuffer<width, heigth>;
+// template<uint64_t width, uint64_t height>
+// using FB2 = dwrast::Framebuffer<width, height>;

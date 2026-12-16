@@ -87,7 +87,7 @@ static inline mat4f_t mat4f_rotate_y(const float angle) {
 /**
  * @brief OpenGL style perspective projection (right handed, camera looks down -z)
  * @param fov_y vertical field of view in radians
- * @param aspect width / heigth
+ * @param aspect width / height
  * @param near near plane distance, must be > 0
  * @param far far plane distance, must be > near
  * @note after the perspective divide z lands in [-1, 1], -1 = near plane

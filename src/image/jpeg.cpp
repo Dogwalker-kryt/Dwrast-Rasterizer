@@ -44,7 +44,7 @@ struct huffman_t {
 
 /**
  * @brief canonical codes from the number of codes per length
- * @return false like libjpeg for codes that dont fit their length, a code of only 1 bits included
+ * @return false like libjpeg for codes that don't fit their length, a code of only 1 bits included
  */
 bool build_huffman(huffman_t *h, const uint8_t *counts, const uint8_t *symbols, const int total) {
     std::memset(h->fast, 0, sizeof(h->fast));
@@ -298,7 +298,7 @@ struct component_t {
     int h = 1, v = 1;                   // sampling factors
     int tq = 0;                         // quantization table of the frame header
     int dc_table = 0, ac_table = 0;     // of the current scan
-    int width = 0, heigth = 0;          // samples with image data
+    int width = 0, height = 0;          // samples with image data
     int blocks_w = 0, blocks_h = 0;     // blocks with image data
     int stride = 0, rows = 0;           // blocks in the arrays, whole mcus
     uint16_t quant[64] = {};            // natural order, taken when the component is first in a scan
@@ -319,7 +319,7 @@ struct jpeg_t {
 
     component_t comp[4];
     int ncomp = 0;
-    int width = 0, heigth = 0;
+    int width = 0, height = 0;
     int hmax = 1, vmax = 1;
     int mcus_x = 0, mcus_y = 0;
     bool have_frame = false;
@@ -342,15 +342,15 @@ bool parse_frame(jpeg_t &j, const uint8_t *p, const size_t length, const bool pr
     if (j.have_frame) return fail(error, "jpeg has two frame headers");
     if (length < 6) return fail(error, "bad jpeg frame header");
     if (p[0] != 8) return fail(error, "only 8 bit jpeg is supported");
-    j.heigth = read_u16(p + 1);
+    j.height = read_u16(p + 1);
     j.width = read_u16(p + 3);
     j.ncomp = p[5];
-    if (j.heigth == 0) return fail(error, "jpeg with the height in a DNL marker is not supported");
+    if (j.height == 0) return fail(error, "jpeg with the height in a DNL marker is not supported");
     if (j.width == 0) return fail(error, "jpeg image has no pixels");
     if (j.ncomp != 1 && j.ncomp != 3 && j.ncomp != 4) return fail(error, "jpeg needs 1, 3 or 4 color components");
     if (length != 6 + 3 * static_cast<size_t>(j.ncomp)) return fail(error, "bad jpeg frame header");
-    if (static_cast<uint32_t>(j.width) > IMAGE_MAX_SIDE || static_cast<uint32_t>(j.heigth) > IMAGE_MAX_SIDE ||
-        static_cast<uint64_t>(j.width) * j.heigth > IMAGE_MAX_PIXELS) {
+    if (static_cast<uint32_t>(j.width) > IMAGE_MAX_SIDE || static_cast<uint32_t>(j.height) > IMAGE_MAX_SIDE ||
+        static_cast<uint64_t>(j.width) * j.height > IMAGE_MAX_PIXELS) {
         return fail(error, "jpeg image is too big");
     }
 
@@ -366,14 +366,14 @@ bool parse_frame(jpeg_t &j, const uint8_t *p, const size_t length, const bool pr
     }
 
     j.mcus_x = (j.width + 8 * j.hmax - 1) / (8 * j.hmax);
-    j.mcus_y = (j.heigth + 8 * j.vmax - 1) / (8 * j.vmax);
+    j.mcus_y = (j.height + 8 * j.vmax - 1) / (8 * j.vmax);
     for (int i = 0; i < j.ncomp; ++i) {
         component_t &c = j.comp[i];
         if (j.hmax % c.h != 0 || j.vmax % c.v != 0) return fail(error, "jpeg with fractional chroma subsampling is not supported");
         c.width = (j.width * c.h + j.hmax - 1) / j.hmax;
-        c.heigth = (j.heigth * c.v + j.vmax - 1) / j.vmax;
+        c.height = (j.height * c.v + j.vmax - 1) / j.vmax;
         c.blocks_w = (c.width + 7) / 8;
-        c.blocks_h = (c.heigth + 7) / 8;
+        c.blocks_h = (c.height + 7) / 8;
         c.stride = j.mcus_x * c.h;
         c.rows = j.mcus_y * c.v;
     }
@@ -410,7 +410,7 @@ bool parse_huffman(jpeg_t &j, const uint8_t *p, size_t length, std::string *erro
         huffman_t &h = table_class == 0 ? j.dc[table] : j.ac[table];
         h.defined = true;
         h.valid = build_huffman(&h, p + 1, symbols, total);
-        // a dc symbol is the number of extra bits, more than 15 cant be right
+        // a dc symbol is the number of extra bits, more than 15 can't be right
         for (int i = 0; i < total && table_class == 0; ++i) h.valid &= symbols[i] <= 15;
         p += 17 + total;
         length -= 17 + static_cast<size_t>(total);
@@ -764,7 +764,7 @@ void upsample_row(const jpeg_t &j, const component_t &c, const int y, uint8_t *o
     const int fh = j.hmax / c.h;
     const int fv = j.vmax / c.v;
     const size_t stride = static_cast<size_t>(c.stride) * 8;
-    const auto row = [&](const int r) { return &c.plane[static_cast<size_t>(std::min(std::max(r, 0), c.heigth - 1)) * stride]; };
+    const auto row = [&](const int r) { return &c.plane[static_cast<size_t>(std::min(std::max(r, 0), c.height - 1)) * stride]; };
     const int w = c.width;
 
     if (fh == 1 && fv == 1) {
@@ -889,8 +889,8 @@ bool finish(jpeg_t &j, image_t *out) {
     }
 
     out->width = static_cast<uint32_t>(j.width);
-    out->heigth = static_cast<uint32_t>(j.heigth);
-    out->pixels.resize(static_cast<size_t>(j.width) * j.heigth);
+    out->height = static_cast<uint32_t>(j.height);
+    out->pixels.resize(static_cast<size_t>(j.width) * j.height);
 
     const color_space_t space = color_space(j);
     static const ycc_tables_t tables;
@@ -900,7 +900,7 @@ bool finish(jpeg_t &j, image_t *out) {
     std::vector<uint8_t> rows(row_size * static_cast<size_t>(j.ncomp));
     std::vector<int> colsum(static_cast<size_t>(j.width) + 8);
 
-    for (int y = 0; y < j.heigth; ++y) {
+    for (int y = 0; y < j.height; ++y) {
         for (int i = 0; i < j.ncomp; ++i) upsample_row(j, j.comp[i], y, &rows[row_size * i], colsum.data());
         const uint8_t *c0 = &rows[0];
         const uint8_t *c1 = j.ncomp > 1 ? &rows[row_size] : c0;
@@ -945,7 +945,7 @@ bool finish(jpeg_t &j, image_t *out) {
 }
 
 /**
- * @brief the next marker from j.at on, skipping anything that isnt one (libjpeg does too, with a warning)
+ * @brief the next marker from j.at on, skipping anything that isn't one (libjpeg does too, with a warning)
  * @return the marker code, 0 at the end of the data
  */
 int next_marker(jpeg_t &j) {
@@ -965,7 +965,7 @@ int next_marker(jpeg_t &j) {
 }
 
 /**
- * @return why a marker cant be decoded, nullptr for the ones that can. checked before the segment length,
+ * @return why a marker can't be decoded, nullptr for the ones that can. checked before the segment length,
  *         like libjpeg does, the length of an unknown marker means nothing
  */
 const char *unsupported_marker(const int marker) {

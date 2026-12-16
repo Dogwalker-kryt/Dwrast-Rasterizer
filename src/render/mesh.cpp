@@ -24,7 +24,7 @@ vec3f_t cross(const vec3f_t a, const vec3f_t b) {
 }
 
 /**
- * @return v scaled to length 1, or (0, 0, 0) if it has no length or isnt finite
+ * @return v scaled to length 1, or (0, 0, 0) if it has no length or isn't finite
  */
 vec3f_t normalized_or_zero(const vec3f_t v) {
     const float length = std::sqrt(dot(v, v));
@@ -51,7 +51,7 @@ vec3f_t color_to_rgb(const color_t color) {
 }
 
 vec3f_t model_position(const obj_model *model, const uint32_t v) {
-    const vec4f_t p = model->vertexes[v].pos;
+    const vec4f_t p = model->vertices[v].pos;
     return {p.x, p.y, p.z};
 }
 
@@ -246,7 +246,7 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
             }
         }
 
-        // smooth normal from the faces around this position that dont bend away more than the crease angle
+        // smooth normal from the faces around this position that don't bend away more than the crease angle
         const vec3f_t own = mesh->face_normals[t];
         vec3f_t sum = {0.0f, 0.0f, 0.0f};
         for (uint32_t k = inc.start[c.v]; k < inc.start[c.v + 1]; ++k) {
@@ -270,7 +270,7 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
         mesh->face_normals[t] = scale(mesh->face_normals[t], -1.0f);
     }
 
-    // merge corners with the same position, normal, uv and material, every position keeps a chain of its render vertexes
+    // merge corners with the same position, normal, uv and material, every position keeps a chain of its render vertices
     std::vector<uint32_t> chain_head(position_count, NONE);
     std::vector<uint32_t> chain_next;
     std::vector<uint32_t> vertex_materials;
@@ -307,7 +307,7 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
             const vec3f_t diffuse = m ? m->diffuse : vec3f_t{1.0f, 1.0f, 1.0f};
             mesh->positions.push_back(model_position(model, c.v));
             mesh->normals.push_back(n);
-            mesh->colors.push_back(multiply(color_to_rgb(model->vertexes[c.v].color), diffuse));
+            mesh->colors.push_back(multiply(color_to_rgb(model->vertices[c.v].color), diffuse));
             if (textured) mesh->uvs.push_back(uv);
             vertex_materials.push_back(material);
             chain_next.push_back(chain_head[c.v]);

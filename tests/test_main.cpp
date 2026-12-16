@@ -57,7 +57,7 @@ static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vecto
  * @brief rasterizes a jittered grid of triangles that covers more than the whole framebuffer,
  *        one triangle at a time, and checks that every pixel got hit by exactly one triangle
  * @param snap rounds every vertex to a multiple of snap pixels (0 = no rounding), with 0.5 lots of
- *        vertexes and edges go exactly through pixel centers, which is where the top left rule matters
+ *        vertices and edges go exactly through pixel centers, which is where the top left rule matters
  */
 static void test_watertight_grid(const char *name, const uint32_t W, const uint32_t H, const float snap, const uint32_t seed) {
     constexpr int CELLS = 9;
@@ -65,7 +65,7 @@ static void test_watertight_grid(const char *name, const uint32_t W, const uint3
 
     buffers_t buf(W, H);
     std::mt19937 rng(seed);
-    // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that dont overlap
+    // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that don't overlap
     std::uniform_real_distribution<float> jitter(-0.2f * CELL, 0.2f * CELL);
     std::bernoulli_distribution coin(0.5);
 
@@ -282,7 +282,7 @@ static void test_mesh_cube_mixed_winding() {
 
     CHECK(mesh.triangle_count() == 12, "mixed cube: %zu triangles", mesh.triangle_count());
     // 90 deg edges are sharper than the crease angle, every corner of every face needs its own normal
-    CHECK(mesh.vertex_count() == 24, "mixed cube: %zu render vertexes, expected 24", mesh.vertex_count());
+    CHECK(mesh.vertex_count() == 24, "mixed cube: %zu render vertices, expected 24", mesh.vertex_count());
     CHECK(mesh.reoriented_triangles == 4, "mixed cube: %zu triangles flipped, expected the 2 wrong quads", mesh.reoriented_triangles);
     CHECK(count_misoriented(mesh) == 0, "mixed cube: %d triangles wound against their normals", count_misoriented(mesh));
     CHECK(count_outward(mesh) == 24, "mixed cube: %d of 24 normals point out, the majority was outward", count_outward(mesh));
@@ -337,7 +337,7 @@ static void test_mesh_smooth_sphere() {
     const size_t positions = model.vertex_count;
     obj_free(&model);
 
-    CHECK(mesh.vertex_count() == positions, "sphere: %zu render vertexes for %zu positions, smooth vertexes should be shared", mesh.vertex_count(), positions);
+    CHECK(mesh.vertex_count() == positions, "sphere: %zu render vertices for %zu positions, smooth vertices should be shared", mesh.vertex_count(), positions);
     CHECK(count_misoriented(mesh) == 0, "sphere: %d triangles wound against their normals", count_misoriented(mesh));
 
     float worst = 0.0f;
@@ -483,11 +483,11 @@ static mesh_t build_textured_soup(const std::string &text) {
 
     image_t checker;
     checker.width = 16;
-    checker.heigth = 16;
+    checker.height = 16;
     for (uint32_t i = 0; i < 256; ++i) checker.pixels.push_back(((i / 16 + i % 16) / 2) % 2 ? 0xFFF0E0D0u : 0xFF203040u);
     image_t gradient;
     gradient.width = 37;
-    gradient.heigth = 23;
+    gradient.height = 23;
     for (uint32_t i = 0; i < 37 * 23; ++i) gradient.pixels.push_back(0xFF000000u | (i % 37 * 7) << 16 | (i / 37 * 11) << 8 | (i * 13 & 0xFF));
     library.images = {checker, gradient};
 
@@ -594,7 +594,7 @@ static void test_threads_match_single() {
  */
 static void test_threads_match_single_textured() {
     const mesh_t mesh = build_textured_soup(soup_obj_text(8, true));
-    CHECK(mesh.textured() && mesh.textures.size() == 3 && !mesh.uniform_color, "textured soup: isnt textured");
+    CHECK(mesh.textured() && mesh.textures.size() == 3 && !mesh.uniform_color, "textured soup: isn't textured");
 
     std::vector<render_settings_t> settings_list;
     for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {

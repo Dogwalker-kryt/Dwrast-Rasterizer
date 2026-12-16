@@ -41,7 +41,7 @@ void print_usage() {
         "  t          next texture filter\n"
         "  q, esc     quit\n"
         "\n",
-        WIDTH, HEIGTH);
+        WIDTH, HEIGHT);
 }
 
 /**
@@ -107,7 +107,7 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
                 return false;
             }
             if (arg[1] == 'w') state->width = size;
-            else state->heigth = size;
+            else state->height = size;
             ++i;
         } else if (is("-shade")) {
             if (!need_value("flat, smooth or normals")) return false;
@@ -162,14 +162,14 @@ int run(application_t *state, const int argc, char **argv) {
     // must happen before gtk starts, see load_model()
     if (state->obj_file_path && !load_model(state)) return -1;
 
-    const size_t pixels = static_cast<size_t>(state->width) * state->heigth;
-    state->frame_buffer_ = dwrast::create_FB2(state->width, state->heigth);
+    const size_t pixels = static_cast<size_t>(state->width) * state->height;
+    state->frame_buffer_ = dwrast::create_FB2(state->width, state->height);
     dwrast::clear_buf_FB2(state->frame_buffer_, BLACK);
     log_info("framebuffer   " ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY "   %zu px · %.1f MiB" ANSI_RESET,
-             state->width, state->heigth, pixels, pixels * sizeof(uint32_t) / (1024.0 * 1024.0));
+             state->width, state->height, pixels, pixels * sizeof(uint32_t) / (1024.0 * 1024.0));
 
     if (state->has_model || state->use_depth_buffer) {
-        state->depth_buffer = dwrast::create_DB(state->width, state->heigth);
+        state->depth_buffer = dwrast::create_DB(state->width, state->height);
         log_info("depth buffer  " ANSI_BOLD ANSI_GREEN "on" ANSI_RESET ANSI_GRAY "   %.1f MiB" ANSI_RESET,
                  pixels * sizeof(float) / (1024.0 * 1024.0));
     }
@@ -206,7 +206,7 @@ int run(application_t *state, const int argc, char **argv) {
             return -1;
         }
         log_ok("wrote ppm " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (%u × %u)" ANSI_RESET,
-               state->ppm_file_name, state->frame_buffer_->width, state->frame_buffer_->heigth);
+               state->ppm_file_name, state->frame_buffer_->width, state->frame_buffer_->height);
     }
 
     return 0;

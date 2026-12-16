@@ -63,7 +63,7 @@ __always_inline __m256 texture_wrap(const __m256 u) {
 __always_inline texel8_t texture_sample_nearest(const texture_t &t, const __m256 u, const __m256 v) {
     using namespace texture_detail;
     const __m256i w = _mm256_set1_epi32(t.level_width[0]);
-    const __m256i h = _mm256_set1_epi32(t.level_heigth[0]);
+    const __m256i h = _mm256_set1_epi32(t.level_height[0]);
     const __m256i one = _mm256_set1_epi32(1);
 
     // u = 1 can come out of the wrap, the clamp keeps it on the last texel
@@ -80,7 +80,7 @@ __always_inline texel8_t texture_sample_nearest(const texture_t &t, const __m256
 __always_inline texel8_t texture_sample_bilinear(const texture_t &t, const __m256 u, const __m256 v, const __m256i level) {
     using namespace texture_detail;
     const __m256i w = lookup_level(t.level_width, level);
-    const __m256i h = lookup_level(t.level_heigth, level);
+    const __m256i h = lookup_level(t.level_height, level);
     const __m256i offset = lookup_level(t.level_offset, level);
     const __m256i one = _mm256_set1_epi32(1);
     const __m256i zero = _mm256_setzero_si256();
@@ -145,7 +145,7 @@ __always_inline __m256 fast_log2(const __m256 x) {
  */
 __always_inline __m256 texture_lod(const texture_t &t, const __m256 dudx, const __m256 dvdx, const __m256 dudy, const __m256 dvdy) {
     const __m256 w = _mm256_set1_ps(static_cast<float>(t.width));
-    const __m256 h = _mm256_set1_ps(static_cast<float>(t.heigth));
+    const __m256 h = _mm256_set1_ps(static_cast<float>(t.height));
     const __m256 ax = _mm256_mul_ps(dudx, w);
     const __m256 ay = _mm256_mul_ps(dvdx, h);
     const __m256 bx = _mm256_mul_ps(dudy, w);

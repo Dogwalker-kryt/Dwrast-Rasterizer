@@ -289,7 +289,7 @@ bool inflate_raw(const uint8_t *data, const size_t size, uint8_t *out, const siz
     size_t pos = 0;
     bool last = false;
 
-    // big enough that they dont belong on the stack of whoever calls this
+    // big enough that they don't belong on the stack of whoever calls this
     struct tables_t {
         huffman_t literals;
         huffman_t distances;
@@ -334,7 +334,7 @@ bool inflate_raw(const uint8_t *data, const size_t size, uint8_t *out, const siz
     }
 
     *written = pos;
-    // whole bytes still in the bit buffer werent used
+    // whole bytes still in the bit buffer weren't used
     if (consumed) *consumed = static_cast<size_t>(br.p - data) - static_cast<size_t>(br.count / 8);
     return true;
 }

@@ -17,14 +17,14 @@ enum shade_mode_t : uint8_t {
 const char *shade_mode_name(shade_mode_t mode);
 
 /**
- * @return false if name isnt one of "flat", "smooth", "normals"
+ * @return false if name isn't one of "flat", "smooth", "normals"
  */
 bool shade_mode_parse(const char *name, shade_mode_t *mode);
 
 const char *texture_filter_name(texture_filter_t filter);
 
 /**
- * @return false if name isnt one of "nearest", "bilinear", "trilinear"
+ * @return false if name isn't one of "nearest", "bilinear", "trilinear"
  */
 bool texture_filter_parse(const char *name, texture_filter_t *filter);
 

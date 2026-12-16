@@ -6,7 +6,7 @@ usage: gen_test_models.py <out.obj> [<out.obj> ...]
 
 The model is picked by the file name:
     torus.obj       ~2.3k triangles, quads with v/vt/vn and vertex colors
-    cube.obj        8 vertexes, negative indexes, v//vn, CRLF line endings
+    cube.obj        8 vertices, negative indexes, v//vn, CRLF line endings
     knot_100k.obj   ~100k triangles, (2,3) torus knot, lots of self overlap
     knot_400k.obj   ~400k triangles, same knot but denser
     textured_torus.obj  torus with 3 materials: a png texture, an rle tga texture and a plain color,
@@ -57,7 +57,7 @@ def cube(f):
     ]
     for _, n in faces:
         f.write("vn {} {} {}\r\n".format(*n))
-    # negative indexes count back from the end of what was read so far: 8 vertexes, 6 normals
+    # negative indexes count back from the end of what was read so far: 8 vertices, 6 normals
     for i, (face, _) in enumerate(faces):
         f.write("f " + " ".join(f"{k - 9}//{i - 6}" for k in face) + "  # quad\r\n")
 
@@ -189,7 +189,7 @@ def textured_torus(f, R=1.0, r=0.4, N=64, M=32):
             z = (R + r * math.cos(v)) * math.sin(u)
             f.write(f"v {x:.5f} {y:.5f} {z:.5f}\n")
             f.write(f"vn {math.cos(v) * math.cos(u):.4f} {math.sin(v):.4f} {math.cos(v) * math.sin(u):.4f}\n")
-    # one more row and column of uvs than vertexes, so the seam goes from u = 1 back to u = 0 cleanly
+    # one more row and column of uvs than vertices, so the seam goes from u = 1 back to u = 0 cleanly
     for i in range(N + 1):
         for j in range(M + 1):
             f.write(f"vt {6 * i / N:.5f} {2 * j / M:.5f}\n")

@@ -73,7 +73,7 @@ struct light8_t {
           ambient(_mm256_set1_ps(light.ambient)), diffuse(_mm256_set1_ps(light.diffuse)), specular(_mm256_set1_ps(light.specular)) {}
 
     /**
-     * @brief light_terms_scalar() for 8 interpolated normals, they dont have to be unit length
+     * @brief light_terms_scalar() for 8 interpolated normals, they don't have to be unit length
      */
     __always_inline void terms(const __m256 nx, const __m256 ny, const __m256 nz, __m256 *intensity, __m256 *highlight) const {
         const __m256 zero = _mm256_setzero_ps();

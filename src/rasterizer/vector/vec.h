@@ -56,7 +56,7 @@ typedef struct vec4f_arr_t {
 typedef vec3f_t barycentric_t;
 
 /**
- * @brief same as pixel_t, but r stands for raw pixel, so its only cordinates and no color value
+ * @brief same as pixel_t, but r stands for raw pixel, so it's only coordinates and no color value
  */
 typedef struct rpixel_t {
     int32_t x;

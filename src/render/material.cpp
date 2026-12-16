@@ -144,7 +144,7 @@ std::string find_file(const std::string &path) {
     if (path.empty()) return {};
     if (is_file(path)) return path;
 
-    // walk the path one part at a time, when a part doesnt exist look for one that only differs in case
+    // walk the path one part at a time, when a part doesn't exist look for one that only differs in case
     std::string resolved = path[0] == '/' ? "/" : "";
     size_t start = path[0] == '/' ? 1 : 0;
     while (start <= path.size()) {

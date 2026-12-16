@@ -101,22 +101,22 @@ public:
 
 typedef struct FB2 {
     uint32_t width;
-    uint32_t heigth;
+    uint32_t height;
     uint32_t *buffer;
 
 } FB2;
 
-static inline FB2 *create_FB2(const size_t width, const size_t heigth) {
+static inline FB2 *create_FB2(const size_t width, const size_t height) {
     if (width > std::numeric_limits<uint32_t>::max() ||
-        heigth > std::numeric_limits<uint32_t>::max() ||
-        (heigth != 0 && width > std::numeric_limits<size_t>::max() / heigth) ||
-        width * heigth > std::numeric_limits<size_t>::max() / sizeof(uint32_t)) {
+        height > std::numeric_limits<uint32_t>::max() ||
+        (height != 0 && width > std::numeric_limits<size_t>::max() / height) ||
+        width * height > std::numeric_limits<size_t>::max() / sizeof(uint32_t)) {
         throw std::length_error("Framebuffer dimensions are too large");
     }
 
-    const size_t pixel_count = width * heigth;
+    const size_t pixel_count = width * height;
     std::unique_ptr<FB2> fb(new FB2{});
-    fb->heigth = static_cast<uint32_t>(heigth);
+    fb->height = static_cast<uint32_t>(height);
     fb->width = static_cast<uint32_t>(width);
     fb->buffer = static_cast<uint32_t*>(
         ::operator new(pixel_count * sizeof(uint32_t), std::align_val_t{32}));
@@ -134,7 +134,7 @@ __always_inline void destroy_FB2(FB2 *fb) {
 }
 
 __always_inline void clear_buf_FB2(FB2 *fb, uint32_t color_) noexcept {
-    const size_t total_pixels = static_cast<size_t>(fb->width) * fb->heigth;
+    const size_t total_pixels = static_cast<size_t>(fb->width) * fb->height;
     const __m256i color_vec = _mm256_set1_epi32(static_cast<int>(color_));
     size_t i{0};
 
@@ -149,9 +149,9 @@ static inline bool write_ppm_FB2(FB2 *fb, const char *file_name) {
     
     if (!ppm_f) return 0;
     
-    fprintf(ppm_f, "P6\n%u %u\n255\n", fb->width, fb->heigth);
+    fprintf(ppm_f, "P6\n%u %u\n255\n", fb->width, fb->height);
 
-    for (size_t y = 0; y < fb->heigth; ++y) {
+    for (size_t y = 0; y < fb->height; ++y) {
         for (size_t x = 0; x < fb->width; ++x) {
             const uint32_t pixel = fb->buffer[y * fb->width + x];
 

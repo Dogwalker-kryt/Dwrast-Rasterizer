@@ -63,7 +63,7 @@ public:
     static unsigned hardware_threads();
 
     /**
-     * @return cpu cores without counting SMT siblings twice, hardware_threads() where that cant be found out
+     * @return cpu cores without counting SMT siblings twice, hardware_threads() where that can't be found out
      * @note the second thread of a core barely helps rasterizing, it makes small frames slower because
      *       every phase waits for the slowest thread
      */

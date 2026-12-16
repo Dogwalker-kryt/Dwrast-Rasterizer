@@ -32,7 +32,7 @@ struct application_t {
     char ppm_file_name[256];
     bool use_depth_buffer = false;
     uint64_t width = WIDTH;
-    uint64_t heigth = HEIGTH;
+    uint64_t height = HEIGHT;
 
     const char *obj_file_path = nullptr;
     mesh_t mesh{};
@@ -110,7 +110,7 @@ inline bool load_model(application_t *state) {
 
     const auto build_start = std::chrono::steady_clock::now();
     const bool built = mesh_build(&model, &library, MESH_CREASE_ANGLE, &state->mesh);
-    const size_t obj_vertexes = model.vertex_count;
+    const size_t obj_vertices = model.vertex_count;
     const size_t obj_faces = model.face_count;
     const size_t material_count = model.material_name_count;
     obj_free(&model);
@@ -123,16 +123,16 @@ inline bool load_model(application_t *state) {
 
     state->has_model = true;
     state->model_matrix = fit_model_matrix(&state->mesh);
-    state->camera.distance = fit_camera_distance(&state->camera, static_cast<float>(state->width) / static_cast<float>(state->heigth));
+    state->camera.distance = fit_camera_distance(&state->camera, static_cast<float>(state->width) / static_cast<float>(state->height));
     state->home_camera = state->camera;
 
     const mesh_t &mesh = state->mesh;
     log_info("model         " ANSI_BOLD "%s" ANSI_RESET, state->obj_file_path);
-    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " vertexes · " ANSI_RESET
+    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " vertices · " ANSI_RESET
              ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " faces · " ANSI_RESET
              ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles" ANSI_RESET,
-             obj_vertexes, obj_faces, mesh.triangle_count());
-    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " render vertexes · normals " ANSI_RESET "%s"
+             obj_vertices, obj_faces, mesh.triangle_count());
+    log_info("              " ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " render vertices · normals " ANSI_RESET "%s"
              ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " · parsed in %.0f ms, built in %.0f ms" ANSI_RESET,
              mesh.vertex_count(),
              mesh.computed_normal_corners == 0 ? "from file" : (mesh.file_normal_corners == 0 ? "computed" : "file + computed"),
@@ -145,7 +145,7 @@ inline bool load_model(application_t *state) {
                  material_count, library.images.size(), mesh.textured() ? "" : " (none used)", materials_ms);
         for (size_t i = 0; i < library.images.size(); ++i) {
             log_info("              " ANSI_GRAY "texture " ANSI_RESET "%s" ANSI_GRAY " · %u × %u · %d mip levels" ANSI_RESET,
-                     library.image_paths[i].c_str(), library.images[i].width, library.images[i].heigth,
+                     library.image_paths[i].c_str(), library.images[i].width, library.images[i].height,
                      mesh.textured() ? mesh.textures[i + 1].levels : 0);
         }
     }
@@ -224,7 +224,7 @@ inline void run_benchmark(application_t *state) {
               ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " shading · culling " ANSI_RESET "%s"
               ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%u" ANSI_RESET ANSI_GRAY " threads · " ANSI_RESET
               ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
-              frames, warmup_frames, state->width, state->heigth,
+              frames, warmup_frames, state->width, state->height,
               shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
               state->renderer ? state->renderer->threads() : 1u, frame_triangle_count(state));
 
