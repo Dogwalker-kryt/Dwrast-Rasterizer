@@ -11,9 +11,21 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
-pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
+
+# the interactive window. without GTK4 everything else still builds: rendering to PPM, the benchmark, the tests
+option(DWRAST_GTK "Build the interactive GTK4 window (-gtk)" ON)
+if(DWRAST_GTK)
+    find_package(PkgConfig)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(GTK4 IMPORTED_TARGET gtk4)
+    endif()
+    if(NOT GTK4_FOUND)
+        message(WARNING "GTK4 not found, building without the window (-gtk). Install libgtk-4-dev for it, "
+                        "or pass -DDWRAST_GTK=OFF to silence this.")
+        set(DWRAST_GTK OFF)
+    endif()
+endif()
 
 # everything except the window, shared by the app and the tests
 set(DWRAST_CORE_SOURCES
@@ -43,7 +55,6 @@ set(DWRAST_COMPILE_OPTIONS
 
 add_executable(dwrast_rasterizer
     src/main.cpp
-    src/gtkui/ui.cpp
     ${DWRAST_CORE_SOURCES}
 )
 
@@ -54,9 +65,14 @@ target_compile_definitions(dwrast_rasterizer
 
 target_link_libraries(dwrast_rasterizer
     PRIVATE
-        PkgConfig::GTK4
         Threads::Threads
 )
+
+if(DWRAST_GTK)
+    target_sources(dwrast_rasterizer PRIVATE src/gtkui/ui.cpp)
+    target_compile_definitions(dwrast_rasterizer PRIVATE DWRAST_HAVE_GTK=1)
+    target_link_libraries(dwrast_rasterizer PRIVATE PkgConfig::GTK4)
+endif()
 
 target_compile_options(dwrast_rasterizer PRIVATE ${DWRAST_COMPILE_OPTIONS})
 

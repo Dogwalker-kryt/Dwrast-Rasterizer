@@ -3,7 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rasterizer/dwrast_rasterizer.hpp"
+#if DWRAST_HAVE_GTK
 #include "gtkui/ui.hpp"
+#endif
 #include "application.hpp"
 #include "log.h"
 
@@ -81,7 +83,13 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
         if (is("-help", "--help")) {
             *show_help = true;
         } else if (is("-gtk")) {
+#if DWRAST_HAVE_GTK
             state->use_gtk_ = true;
+#else
+            log_error(ANSI_BOLD "-gtk" ANSI_RESET " is not available, this build has no GTK4 " ANSI_GRAY
+                      "(install libgtk-4-dev and rebuild)" ANSI_RESET);
+            return false;
+#endif
         } else if (is("-z", "-depth")) {
             state->use_depth_buffer = true;
         } else if (is("-cull")) {
@@ -186,6 +194,7 @@ int run(application_t *state, const int argc, char **argv) {
 
     if (state->bench_frames) run_benchmark(state);
 
+#if DWRAST_HAVE_GTK
     if (state->use_gtk_) {
         log_gtk("opening window " ANSI_GRAY "(close it or press q / ctrl+c to quit, -help lists the controls)" ANSI_RESET);
 
@@ -199,6 +208,9 @@ int run(application_t *state, const int argc, char **argv) {
     } else {
         rasterize_frame(state);
     }
+#else
+    rasterize_frame(state);
+#endif
 
     if (state->write_ppm) {
         if (!dwrast::write_ppm_FB2(state->frame_buffer_, state->ppm_file_name)) {

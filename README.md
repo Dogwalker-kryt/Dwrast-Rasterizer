@@ -24,16 +24,17 @@ DwRast is an in-progress graphics project for experimenting with the fundamental
 
 ## Current limitations
 
-JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs GTK4 and an AVX2/FMA CPU. The rasterizer is still being developed, so output and performance may change.
+JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. There is one fixed light, and only one model can be shown at a time. The build needs an AVX2/FMA CPU, the window needs GTK4. The rasterizer is still being developed, so output and performance may change.
 
 ## Build requirements
 
-- Linux (GTK4 is currently required by the build)
+- Linux
 - CMake 3.20 or newer
 - Ninja
 - A C++17-capable compiler, such as GCC or Clang
-- GTK4 development headers and `pkg-config`
 - A CPU with AVX2 and FMA3 support
+- Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
+  leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
 
 On Debian or Ubuntu, install the build dependencies with:
 
@@ -44,8 +45,8 @@ sudo apt install build-essential cmake ninja-build pkg-config libgtk-4-dev
 ## Build
 
 ```sh
-git clone https://github.com/Dogwalker-kryt/cpu-rasterizer.git
-cd cpu-rasterizer
+git clone https://github.com/Dogwalker-kryt/Dwrast-Rasterizer.git
+cd Dwrast-Rasterizer
 make
 ```
 
@@ -55,6 +56,8 @@ The Makefile is a thin wrapper around CMake. You can also call CMake directly:
 cmake -S . -B build -G Ninja
 cmake --build build
 ```
+
+`-DDWRAST_GTK=OFF` builds without the window even when GTK4 is installed.
 
 Useful `make` targets:
 

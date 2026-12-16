@@ -7,7 +7,9 @@
 #include "render/mesh.hpp"
 #include "render/renderer.hpp"
 #include "log.h"
+#if DWRAST_HAVE_GTK
 #include <gtk/gtk.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,9 +25,11 @@ struct application_t {
     dwrast::FB2 *frame_buffer_ = nullptr;
     dwrast::DB *depth_buffer = nullptr;
 
+#if DWRAST_HAVE_GTK
     GtkApplication *gtk_app_ = nullptr;
     GtkWidget *window_ = nullptr;
     GtkWidget *area_ = nullptr;
+#endif
 
     bool use_gtk_ = false;
     bool write_ppm = false;
