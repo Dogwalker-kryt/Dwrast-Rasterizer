@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief default framebuffer size (WIDTH x HEIGHT) and FB, a compile time sized framebuffer of that size
+ */
+
 #include "Framebuffer/Framebuffer.hpp"
 
 #define WIDTH 1000

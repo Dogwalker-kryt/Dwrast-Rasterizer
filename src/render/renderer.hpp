@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief renderer_t, which draws a mesh into a framebuffer, and its settings
+ */
+
 #include "../rasterizer/Framebuffer/Framebuffer.hpp"
 #include "camera.hpp"
 #include "mesh.hpp"
@@ -43,7 +48,7 @@ struct render_settings_t {
 class renderer_t {
 public:
     /**
-     * @param threads 0 = one per hardware thread
+     * @param threads 0 = one per physical core, see thread_pool_t::physical_cores()
      */
     explicit renderer_t(unsigned threads = 1);
     ~renderer_t();

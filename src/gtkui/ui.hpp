@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief entry points of the gtk4 window
+ */
+
 #include "../rasterizer/openrast_rasterizer.hpp"
 #include "../application.hpp"
 #include <gtk/gtk.h>

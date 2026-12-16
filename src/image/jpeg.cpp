@@ -1,5 +1,7 @@
 /**
- * jpeg decoder: huffman coded baseline, extended (8 bit) and progressive jpeg with 1, 3 or 4 components.
+ * @file
+ * @brief jpeg decoder: huffman coded baseline, extended (8 bit) and progressive jpeg with 1, 3 or 4 components.
+ *
  * the inverse dct, the chroma upsampling and the color conversion are the integer ones libjpeg uses by default
  * ("islow" dct, "fancy" upsampling, the jdcolor.c tables), so images come out like with libjpeg-turbo
  */

@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief the gtk4 window: shows the framebuffer through cairo, handles mouse and keys, renders once per monitor refresh when something changed
+ */
+
 #include "ui.hpp"
 #include "../log.h"
 #include <locale.h>

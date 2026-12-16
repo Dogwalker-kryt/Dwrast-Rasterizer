@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief command line parsing and program start: creates the buffers and the renderer, then benchmarks, opens the window or renders once
+ */
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief orbit camera, view and projection matrices and fitting a model into view
+ */
+
 #include "../rasterizer/math/mat4.h"
 #include "mesh.hpp"
 #include <algorithm>

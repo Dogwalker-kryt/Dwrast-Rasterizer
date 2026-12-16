@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief mtl materials and the images they use
+ */
+
 #include "../image/image.hpp"
 #include "../obj_parser/obj_parser.h"
 #include <string>

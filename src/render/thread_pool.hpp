@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief persistent worker threads that run one job at a time on all threads
+ */
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>

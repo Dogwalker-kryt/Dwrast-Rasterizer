@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief flat color triangle fill with avx2 in 8 x 8 pixel blocks, with or without a depth buffer
+ */
+
 #include "../Framebuffer/Framebuffer.hpp"
 #include "../vector/triangle.h"
 #include "../boundingbox/boundingbox.h"

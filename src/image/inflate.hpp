@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief deflate decompression for png
+ */
+
 #include <cstddef>
 #include <cstdint>
 #include <string>

@@ -20,12 +20,12 @@
 #include "rasterizer/openrast_rasterizer.hpp"
 #include "application.hpp"
 #include "render/shading.hpp"
+#include "render/thread_pool.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -422,7 +422,8 @@ std::vector<double> time_camera_turn(application_t *state, const uint32_t frames
 }
 
 int run_bench(application_t *state, const options_t &options, const bool use_llvmpipe) {
-    const unsigned threads = options.threads ? options.threads : std::max(1u, std::thread::hardware_concurrency());
+    // 0 means the same for both: one thread per physical core, what openrast picks by itself
+    const unsigned threads = options.threads ? options.threads : thread_pool_t::physical_cores();
     llvmpipe_t gl;
     std::vector<double> times;
     std::vector<uint32_t> pixels;

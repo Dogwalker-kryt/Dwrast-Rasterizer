@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief wavefront obj parser, written in c
+ */
+
 #include "obj_parser.h"
 #include "../log.h"
 #include <errno.h>

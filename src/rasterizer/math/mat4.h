@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief 4x4 matrices: multiplication, translation, rotation, scale and the perspective projection
+ */
+
 #include "../vector/vec.h"
 #include <math.h>
 

@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief the ARGB color type, named colors and small color helpers
+ */
+
 #include <stdint.h>
 
 #define WHITE 0xFFFFFFFF

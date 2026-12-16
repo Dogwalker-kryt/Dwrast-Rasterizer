@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief absolute value for every integer width and for float
+ */
+
 #include <stdint.h>
 
 __always_inline int8_t absolute_i8(int8_t x) {

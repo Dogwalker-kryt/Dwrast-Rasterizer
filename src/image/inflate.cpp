@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief deflate decompression (rfc 1951) for png, with table driven huffman decoding
+ */
+
 #include "inflate.hpp"
 #include <cstring>
 

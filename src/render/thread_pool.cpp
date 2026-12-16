@@ -1,3 +1,8 @@
+/**
+ * @file
+ * @brief worker threads that spin for a moment between jobs before they sleep
+ */
+
 #include "thread_pool.hpp"
 #include <immintrin.h>
 #include <cstdio>

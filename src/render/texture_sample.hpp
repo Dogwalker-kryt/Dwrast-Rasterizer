@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief avx2 texture sampling: nearest, bilinear, trilinear, and the mip level from the derivatives
+ */
+
 #include "texture.hpp"
 #include <immintrin.h>
 #include <cstdint>

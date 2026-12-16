@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief application state shared by the command line, the window and the benchmark: loading the model, drawing a frame, the benchmark loop
+ */
+
 #include "rasterizer/openrast_rasterizer.hpp"
 #include "rasterizer/math/mat4.h"
 #include "obj_parser/obj_parser.h"

@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief the render mesh: indexed triangles with normals, colors and texture coordinates
+ */
+
 #include "../obj_parser/obj_parser.h"
 #include "material.hpp"
 #include "texture.hpp"

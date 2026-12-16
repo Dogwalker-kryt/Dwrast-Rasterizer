@@ -1,5 +1,10 @@
 #pragma once
 
+/**
+ * @file
+ * @brief color buffer (FB2) and depth buffer (DB) with their size chosen at runtime, the compile time sized Framebuffer template, clearing and ppm output
+ */
+
 #include <stdint.h>
 #include <memory.h>
 #include <unistd.h>

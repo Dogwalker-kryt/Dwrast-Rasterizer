@@ -71,6 +71,22 @@ jobs:
       - name: compare images
         run: CHECK_ONLY=1 bench/run_compare.sh
 
+  docs:
+    name: API reference
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependencies
+        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
+      # fails when a comment contradicts the code, e.g. a @param that names no parameter
+      - name: build
+        run: make docs
+      - name: keep the html
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-reference
+          path: build-docs/html
+
   fuzz:
     name: fuzz for a minute each
     runs-on: ubuntu-24.04
