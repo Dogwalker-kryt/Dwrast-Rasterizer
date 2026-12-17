@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <cmath>
 #include "rasterizer/openrast_rasterizer.hpp"
 #if OPENRAST_HAVE_GTK
 #include "gtkui/ui.hpp"
@@ -22,6 +24,7 @@ namespace {
 
 constexpr unsigned long MAX_FRAMEBUFFER_SIDE = 16384;
 constexpr unsigned long MAX_THREADS = 256;
+constexpr float RADIANS_TO_DEGREES = 57.2957795f;
 
 void print_usage() {
     printf(
@@ -37,6 +40,9 @@ void print_usage() {
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
         "  -threads <n>       render threads, 0 = one per cpu core (default 0)\n"
         "  -bench <frames>    render frames during one camera turn and print frame times\n"
+        "  -yaw <degrees>     turn the camera around the model (default 34.4)\n"
+        "  -pitch <degrees>   look from above (> 0) or below (< 0), up to 88.8 (default 20.1)\n"
+        "  -zoom <factor>     camera distance times factor, < 1 is closer (default 1)\n"
         "  -z, -depth         depth buffer for the demo triangles (always on for models)\n"
         "  -help              show this\n"
         "\n"
@@ -62,6 +68,21 @@ bool parse_uint(const char *text, const unsigned long min, const unsigned long m
     errno = 0;
     const unsigned long value = strtoul(text, &end, 10);
     if (errno != 0 || *end != '\0' || value < min || value > max) return false;
+
+    *out = value;
+    return true;
+}
+
+/**
+ * @brief whole string has to be a finite number in [min, max]
+ */
+bool parse_float(const char *text, const float min, const float max, float *out) {
+    if (!text || *text == '\0') return false;
+
+    char *end = nullptr;
+    errno = 0;
+    const float value = strtof(text, &end);
+    if (errno != 0 || *end != '\0' || !std::isfinite(value) || value < min || value > max) return false;
 
     *out = value;
     return true;
@@ -154,6 +175,25 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
             }
             state->bench_frames = static_cast<uint32_t>(frames);
             ++i;
+        } else if (is("-yaw") || is("-pitch")) {
+            float degrees = 0.0f;
+            if (!need_value("an angle in degrees")) return false;
+            const float limit = arg[1] == 'y' ? 3600.0f : CAMERA_MAX_PITCH * RADIANS_TO_DEGREES;
+            if (!parse_float(value, -limit, limit, &degrees)) {
+                log_error(ANSI_BOLD "%s" ANSI_RESET " needs an angle between " ANSI_BOLD "%.1f" ANSI_RESET " and " ANSI_BOLD "%.1f" ANSI_RESET
+                          " degrees, got " ANSI_BOLD "%s" ANSI_RESET, arg, -limit, limit, value);
+                return false;
+            }
+            if (arg[1] == 'y') state->camera.yaw = degrees / RADIANS_TO_DEGREES;
+            else state->camera.pitch = degrees / RADIANS_TO_DEGREES;
+            ++i;
+        } else if (is("-zoom")) {
+            if (!need_value("a factor")) return false;
+            if (!parse_float(value, 0.01f, 100.0f, &state->zoom)) {
+                log_error(ANSI_BOLD "-zoom" ANSI_RESET " needs a factor between " ANSI_BOLD "0.01" ANSI_RESET " and " ANSI_BOLD "100" ANSI_RESET ", got " ANSI_BOLD "%s" ANSI_RESET, value);
+                return false;
+            }
+            ++i;
         } else {
             log_error("unknown option " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (see -help)" ANSI_RESET, arg);
             return false;
@@ -174,6 +214,11 @@ int run(application_t *state, const int argc, char **argv) {
 
     // must happen before gtk starts, see load_model()
     if (state->obj_file_path && !load_model(state)) return -1;
+
+    // -yaw and -pitch are already in the camera, the distance only exists now that the model is fitted
+    camera_orbit(&state->camera, state->camera.yaw, state->camera.pitch);
+    state->camera.distance = std::clamp(state->camera.distance * state->zoom, CAMERA_MIN_DISTANCE, CAMERA_MAX_DISTANCE);
+    state->home_camera = state->camera;
 
     const size_t pixels = static_cast<size_t>(state->width) * state->height;
     state->frame_buffer_ = openrast::create_FB2(state->width, state->height);

@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Renders the animations and pictures in docs/media that the README shows, with OpenRast itself.
+#
+# usage: scripts/make_readme_media.sh        (make media also draws the benchmark chart)
+#
+# Needs build/openrast (make), ffmpeg with drawtext and python3 for the test models.
+# Environment: BIN (default build/openrast), OUT (default docs/media).
+#
+# The animations are rendered at twice their size and scaled down: OpenRast has no anti-aliasing, and hard
+# stair-stepped edges turn into flickering dither once a GIF squeezes them into 256 colors. The texture filter
+# picture is not scaled, it shows OpenRast's own pixels, because scaling would smooth away the very aliasing
+# it is about.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+BIN=${BIN:-build/openrast}
+OUT=${OUT:-docs/media}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+for tool in ffmpeg python3 awk; do
+    command -v "$tool" >/dev/null || { echo "make_readme_media: $tool is missing" >&2; exit 1; }
+done
+[ -x "$BIN" ] || { echo "make_readme_media: $BIN not found, run make first" >&2; exit 1; }
+
+for model in torus textured_torus knot_400k checker_plane; do
+    [ -f "models/$model.obj" ] || python3 scripts/gen_test_models.py "models/$model.obj"
+done
+mkdir -p "$OUT"
+
+FONT=$(fc-match -f '%{file}' 'Inter:semibold' 2>/dev/null || true)
+[ -f "$FONT" ] || FONT=$(fc-match -f '%{file}' 'sans:bold' 2>/dev/null || true)
+
+# label <text>: an ffmpeg filter that writes text into the top left corner
+label() {
+    printf "drawtext=fontfile='%s':text='%s':fontsize=16:fontcolor=white@0.9:x=14:y=12" "$FONT" "$1"
+}
+
+# turntable <dir> <model> <width> <height> <frames> <pitch> <nod> [openrast options]
+# One full turn around the model in <frames> frames, rendered at twice the size. The camera also nods
+# up and down by <nod> degrees around <pitch>, so that round models don't look like they stand still.
+turntable() {
+    local dir=$WORK/$1 model=$2 w=$3 h=$4 frames=$5 pitch=$6 nod=$7
+    shift 7
+    mkdir -p "$dir"
+    for ((i = 0; i < frames; i++)); do
+        local angles
+        angles=$(awk -v i="$i" -v n="$frames" -v p="$pitch" -v a="$nod" \
+            'BEGIN { t = 6.28318531 * i / n; printf "-yaw %.3f -pitch %.3f", 34.4 + 360 * i / n, p + a * sin(t) }')
+        # shellcheck disable=SC2086
+        "$BIN" -obj "models/$model.obj" -w $((2 * w)) -h $((2 * h)) $angles "$@" \
+            -ppm "$(printf '%s/%03d.ppm' "$dir" "$i")" >/dev/null
+    done
+}
+
+# gif <out> <fps> <width> <height> <dir>:<label> ...
+# Puts the frame sequences side by side, scaled to <width> × <height> each, with a thin line between them.
+gif() {
+    local out=$1 fps=$2 w=$3 h=$4
+    shift 4
+    local inputs=() graph="" stack="" n=$#
+    for ((k = 0; k < n; k++)); do
+        local spec=${1}
+        shift
+        inputs+=(-framerate "$fps" -i "$WORK/${spec%%:*}/%03d.ppm")
+        local pad=""
+        [ $((k + 1)) -lt "$n" ] && pad=",pad=$((w + 2)):$h:0:0:0x2a2a2a"
+        local text=""
+        [ -n "${spec#*:}" ] && [ "${spec#*:}" != "$spec" ] && text=",$(label "${spec#*:}")"
+        graph+="[$k:v]scale=$w:$h:flags=area$text$pad[p$k];"
+        stack+="[p$k]"
+    done
+    if [ "$n" -gt 1 ]; then graph+="${stack}hstack=inputs=$n[v];"; else graph+="[p0]null[v];"; fi
+    graph+="[v]split[a][b];[a]palettegen=max_colors=256:stats_mode=full[pal];[b][pal]paletteuse=dither=sierra2_4a"
+    ffmpeg -v error -y "${inputs[@]}" -filter_complex "$graph" -loop 0 "$OUT/$out"
+    echo "wrote $OUT/$out ($(du -k "$OUT/$out" | cut -f1) KiB)"
+}
+
+echo "rendering the turntables ..."
+turntable textured textured_torus 440 330 60 28 12 -filter trilinear
+turntable knot knot_400k 440 330 60 18 10
+gif hero.gif 20 440 330 textured: knot:
+
+turntable flat torus 296 222 48 38 24 -shade flat
+turntable smooth torus 296 222 48 38 24 -shade smooth
+turntable normals torus 296 222 48 38 24 -shade normals
+gif shading.gif 16 296 222 flat:flat smooth:smooth normals:normals
+
+echo "rendering the texture filters ..."
+inputs=()
+graph=""
+k=0
+for filter in nearest bilinear trilinear; do
+    # rendered taller and cut, so that the plane fills the picture instead of an empty sky
+    "$BIN" -obj models/checker_plane.obj -w 296 -h 300 -yaw 20 -pitch 12 -zoom 0.25 -filter "$filter" \
+        -ppm "$WORK/$filter.ppm" >/dev/null
+    inputs+=(-i "$WORK/$filter.ppm")
+    pad=""
+    [ "$filter" != trilinear ] && pad=",pad=298:200:0:0:0x2a2a2a"
+    graph+="[$k:v]crop=296:200:0:82,$(label "$filter")$pad[p$k];"
+    k=$((k + 1))
+done
+ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph}[p0][p1][p2]hstack=inputs=3" -frames:v 1 "$OUT/filtering.png"
+echo "wrote $OUT/filtering.png ($(du -k "$OUT/filtering.png" | cut -f1) KiB)"
+
+# The viewer animation records the real GTK window, with its frame and the live stats in the title, on a
+# virtual X screen while xdotool plays the keys and the mouse. It needs xvfb-run, xdotool, openbox (the window
+# frame) and a build with GTK, and is skipped without them.
+record_viewer() {
+    local tool
+    for tool in xvfb-run xdotool openbox; do
+        command -v "$tool" >/dev/null || { echo "skipping viewer.gif: $tool is missing"; return; }
+    done
+    "$BIN" -help | grep -q -- '-gtk' || { echo "skipping viewer.gif: $BIN was built without GTK"; return; }
+    [ -f models/knot_100k.obj ] || python3 scripts/gen_test_models.py models/knot_100k.obj
+
+    cat > "$WORK/openbox.xml" <<'EOF'
+<?xml version="1.0"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <theme><name>Onyx</name><titleLayout>NLIMC</titleLayout></theme>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+</openbox_config>
+EOF
+    cat > "$WORK/viewer.sh" <<'EOF'
+set -eu
+openbox --config-file "$WORK/openbox.xml" >/dev/null 2>&1 &
+sleep 1
+"$BIN" -gtk -obj models/knot_100k.obj -w 640 -h 320 >/dev/null 2>&1 &
+viewer=$!
+window=$(xdotool search --sync --onlyvisible --name '^OpenRast' | head -1)
+xdotool mousemove 799 479         # the pointer waits outside the window
+sleep 2
+eval "$(xdotool getwindowgeometry --shell "$window")"
+# the frame is everything on the screen that isn't black
+crop=$(ffmpeg -f x11grab -i "$DISPLAY" -frames:v 3 -vf cropdetect=limit=0:round=2:skip=0 -f null - 2>&1 |
+       grep -o 'crop=[0-9:]*' | tail -1)
+ffmpeg -v error -f x11grab -framerate 20 -video_size 800x480 -i "$DISPLAY" -t 10.5 -vf "$crop" -c:v ffv1 \
+    "$WORK/viewer.mkv" &
+recorder=$!
+sleep 2.5
+xdotool key 3; sleep 2.2          # normals
+xdotool key 2; sleep 0.8          # smooth
+xdotool mousemove $((X + WIDTH / 2 - 90)) $((Y + HEIGHT / 2 - 20)); sleep 0.3
+xdotool mousedown 1               # orbit, this also stops the spinning
+for _ in $(seq 36); do xdotool mousemove_relative -- 5 2; sleep 0.016; done
+for _ in $(seq 14); do xdotool mousemove_relative -- 0 -4; sleep 0.016; done
+xdotool mouseup 1; sleep 0.3
+xdotool key space                 # spin again
+for _ in $(seq 5); do xdotool click 4; sleep 0.2; done    # zoom in
+sleep 0.8
+xdotool mousemove 799 479
+xdotool key r                     # back to the start
+wait "$recorder"
+kill "$viewer"
+EOF
+    echo "recording the viewer ..."
+    WORK=$WORK BIN=$BIN xvfb-run -a -s "-screen 0 800x480x24" bash "$WORK/viewer.sh"
+    ffmpeg -v error -y -i "$WORK/viewer.mkv" -filter_complex \
+        "fps=20,split[a][b];[a]palettegen=max_colors=256:stats_mode=full[pal];[b][pal]paletteuse=dither=sierra2_4a" \
+        -loop 0 "$OUT/viewer.gif"
+    echo "wrote $OUT/viewer.gif ($(du -k "$OUT/viewer.gif" | cut -f1) KiB)"
+}
+record_viewer
