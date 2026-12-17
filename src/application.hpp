@@ -54,6 +54,7 @@ struct application_t {
     std::unique_ptr<renderer_t> renderer;
 
     uint32_t bench_frames = 0;
+    float zoom = 1.0f; // -zoom, multiplies the camera distance load_model() fits
 
     // interactive window
     bool spinning = true;        // camera turns by itself until the model gets dragged

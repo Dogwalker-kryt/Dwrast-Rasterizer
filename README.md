@@ -2,6 +2,12 @@
 
 **A small CPU software rasterizer built from scratch in C++17.**
 
+<p align="center">
+  <img src="docs/media/hero.gif" alt="A textured torus with a brick and a checker texture and a colorful 409,600 triangle knot, turning">
+  <br>
+  <sub>A textured torus (4,096 triangles) and a knot (409,600 triangles), rendered by OpenRast at twice the size and scaled down.</sub>
+</p>
+
 OpenRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
 
 > **Status: work in progress.** This is an experimental learning project, not a complete 3D renderer or a stable graphics library. Interfaces and features may change.
@@ -23,6 +29,18 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling and texture filtering live
 - Headless benchmark mode and PPM (P6) output
 - Unit tests for watertightness, interpolation, mesh building, clipping, multithreaded determinism, image decoding, texture sampling and materials
+
+## Gallery
+
+**Shading modes**: flat (one color per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors), on the 2,304 triangle test torus with vertex colors (`-shade flat|smooth|normals`).
+
+<p align="center"><img src="docs/media/shading.gif" alt="The same torus turning, drawn with flat, smooth and normals shading side by side"></p>
+
+**Texture filtering** on a checkerboard that reaches into the distance (`-filter nearest|bilinear|trilinear`), OpenRast's own pixels without scaling. Far away many texels fall into one pixel: nearest and bilinear pick a few of them and the checkers turn into moiré, trilinear reads a smaller mip level where they are already averaged.
+
+<p align="center"><img src="docs/media/filtering.png" alt="A checkerboard plane with nearest, bilinear and trilinear filtering; the first two show moiré in the distance, trilinear fades to an even gray"></p>
+
+`make media` renders all of these with `build/openrast` (`scripts/make_readme_media.sh` and `scripts/make_bench_chart.py`).
 
 ## Current limitations
 
@@ -78,6 +96,7 @@ Useful `make` targets:
 | `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
 | `make compare` | Render the test models with OpenRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
 | `make docs` | Generate the API reference with Doxygen into `build-docs/html/`. See [Documentation](#documentation). |
+| `make media` | Render the animations and pictures of this README into `docs/media/` (needs `ffmpeg`; the window recording also `xvfb`, `xdotool` and `openbox`). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -97,6 +116,8 @@ Open the interactive viewer for a model (`make gtk` does the same with a generat
 ```sh
 ./build/openrast -gtk -obj model.obj
 ```
+
+<p align="center"><img src="docs/media/viewer.gif" alt="The GTK window with a 102,400 triangle knot: it turns, switches to normals shading and back, is dragged around and zoomed in"></p>
 
 The model spins until you drag it. The window title shows the shading mode, the texture filter (for textured models), culling, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
 
@@ -142,6 +163,9 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-cull` | — | Skip triangles facing away. Faster, but only correct for closed models. |
 | `-threads <n>` | — | Render threads, 0 = one per CPU core (default 0). |
 | `-bench <frames>` | — | Render the given number of frames headlessly while the camera turns once, then print frame-time statistics. |
+| `-yaw <degrees>` | — | Turn the camera around the model (default 34.4). |
+| `-pitch <degrees>` | — | Look from above (positive) or below (negative), up to 88.8 (default 20.1). |
+| `-zoom <factor>` | — | Multiply the camera distance the model is fitted at; below 1 moves closer (default 1). |
 | `-depth` | `-z` | Depth buffer for the demo triangles; models always use one. |
 | `-help` | — | Print the options and window controls. |
 
@@ -164,7 +188,14 @@ Texture sampling costs about as much per pixel as the rest of the pipeline toget
 
 ### Compared with Mesa llvmpipe
 
-[llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) is Mesa's software OpenGL driver: it JIT-compiles shaders with LLVM and renders on all cores. `make compare` renders the same mesh with the same matrices, light, shading formula, buffers and texture mip levels with both, checks that the images match and times one camera turn. Median frame times on a 4-core virtual machine (Intel Xeon, 2.1 GHz), smooth shading, OpenRast / llvmpipe:
+[llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) is Mesa's software OpenGL driver: it JIT-compiles shaders with LLVM and renders on all cores. `make compare` renders the same mesh with the same matrices, light, shading formula, buffers and texture mip levels with both, checks that the images match and times one camera turn.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/benchmark-dark.svg">
+  <img src="docs/media/benchmark-light.svg" alt="Bar chart: how many times faster OpenRast renders than llvmpipe at 1920 × 1080. On a 4-core Xeon virtual machine 1.3× to 3.5× with one thread and 1.5× to 4.9× with all cores; on a 12-core Ryzen AI 9 HX 370 laptop 1.4× to 3.4× with one thread and 1.9× to 7.9× with all cores. The lead is largest on the 100k and 400k triangle knots.">
+</picture>
+
+Median frame times on a 4-core virtual machine (Intel Xeon, 2.1 GHz), smooth shading, OpenRast / llvmpipe:
 
 | Scene | Size | 1 thread | 4 threads |
 | --- | --- | --- | --- |
@@ -210,7 +241,8 @@ The seeds come from the test data (`tests/fuzz/make_seeds.py`), what the fuzzer 
 docs/
 ├── architecture.md                 # How a model becomes an image, step by step
 ├── api.md                          # Start page of the API reference
-└── Doxyfile                        # Doxygen settings (make docs)
+├── Doxyfile                        # Doxygen settings (make docs)
+└── media/                          # The README's animations and pictures (make media)
 bench/
 ├── compare_llvmpipe.cpp            # The same frames with OpenRast and with Mesa llvmpipe: image check and timing
 ├── run_compare.sh                  # Runs the check and every configuration of RESULTS.md (make compare)
@@ -220,7 +252,9 @@ scripts/
 ├── gen_test_models.py              # Generates the test OBJ models
 ├── gen_image_fixtures.py           # Generates the image decoder test files
 ├── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
-└── idct_bound.py                   # Input limits of the 32 bit JPEG inverse DCT
+├── idct_bound.py                   # Input limits of the 32 bit JPEG inverse DCT
+├── make_readme_media.sh            # Renders the README's animations and pictures with OpenRast
+└── make_bench_chart.py             # Draws the README's benchmark chart
 tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
 ├── test_image.cpp                  # Image decoder tests
