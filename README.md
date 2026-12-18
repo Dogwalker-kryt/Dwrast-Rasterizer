@@ -29,6 +29,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
 - Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling, texture filtering and MSAA live
 - Headless benchmark mode and PPM (P6) output
+- **Usable as a library** (`openrast::core`): one header, `add_subdirectory()`/`FetchContent`, `find_package(openrast)` or pkg-config; see [Use as a library](#use-as-a-library)
 - Unit tests for watertightness (per pixel and per MSAA sample), interpolation, mesh building, clipping, multithreaded determinism, MSAA, image decoding, texture sampling and materials
 
 ## Gallery
@@ -84,7 +85,7 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-`-DOPENRAST_GTK=OFF` builds without the window even when GTK4 is installed.
+`-DOPENRAST_GTK=OFF` builds without the window even when GTK4 is installed. `-DOPENRAST_BUILD_APP=OFF`, `-DOPENRAST_BUILD_TESTS=OFF` and `-DOPENRAST_BUILD_EXAMPLES=OFF` leave out the program, the tests and the examples; see [Use as a library](#use-as-a-library).
 
 Useful `make` targets:
 
@@ -112,7 +113,65 @@ make gtk MODEL=path/to/your.obj
 
 The executable is `build/openrast`.
 
-The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. For portable release binaries, add runtime CPU-feature dispatch or build for a documented CPU baseline in `CMakeLists.txt`.
+The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. `-DOPENRAST_ARCH=x86-64-v3` builds for any CPU with AVX2 and FMA instead.
+
+## Use as a library
+
+Everything except the window is the static library `openrast::core`. One header brings in all of it:
+
+```cpp
+#include <openrast.hpp>
+
+mesh_t mesh;
+std::string error;
+if (!mesh_load_obj("model.obj", &mesh, nullptr, &error)) { /* error says why */ }
+
+const mat4f_t model_matrix = fit_model_matrix(&mesh);
+camera_t camera;
+camera.distance = fit_camera_distance(&camera, 1920.0f / 1080.0f);
+
+openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
+openrast::DB *db = openrast::create_DB(1920, 1080);
+renderer_t renderer(0); // one thread per physical core
+render_settings_t settings;
+settings.msaa = 4;
+const color_t background = 0xFF202830;
+renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
+openrast::write_ppm_FB2(fb, "model.ppm");
+```
+
+[examples/render_obj.cpp](examples/render_obj.cpp) is this as a complete program, [docs/api.md](docs/api.md) has more. There are three ways to get the library into your project:
+
+**As a part of your CMake project**, with `add_subdirectory()` or `FetchContent`. Only the library is built then, without the program, the tests and the window, and `cmake --install` of your project leaves OpenRast out (`-DOPENRAST_INSTALL=ON` puts it in):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(openrast GIT_REPOSITORY https://github.com/Dogwalker-kryt/OpenRast.git GIT_TAG main)
+FetchContent_MakeAvailable(openrast)
+
+target_link_libraries(your_program PRIVATE openrast::core)
+```
+
+**Installed**, then found with `find_package()` (see [examples/consumer](examples/consumer/CMakeLists.txt)):
+
+```sh
+cmake -S . -B build -G Ninja -DOPENRAST_BUILD_APP=OFF -DOPENRAST_BUILD_TESTS=OFF -DOPENRAST_BUILD_EXAMPLES=OFF
+cmake --build build
+cmake --install build --prefix ~/.local
+```
+
+```cmake
+find_package(openrast 0.1 REQUIRED)
+target_link_libraries(your_program PRIVATE openrast::core)
+```
+
+**Installed, without CMake**, through pkg-config:
+
+```sh
+PKG_CONFIG_PATH=~/.local/lib/pkgconfig g++ -std=c++17 -O2 your_program.cpp $(pkg-config --cflags --libs openrast)
+```
+
+The headers use AVX2 and FMA intrinsics, so code that includes them is compiled with `-mavx2 -mfma`; `openrast::core` and the pkg-config file add both. The library itself is compiled with `-march=${OPENRAST_ARCH}` (`native` by default). The version is in `openrast_version.h` (`OPENRAST_VERSION_STRING`, ...). CI installs the library and builds the example against it both ways on every push.
 
 ## Run
 
@@ -230,7 +289,7 @@ OpenRast is faster in 33 of the 34 configurations: by 2.2× to 6.2× on the big 
 make test
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute, builds the API reference and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
+GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute, builds the API reference, installs the library and builds the example against it, and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), and every MSAA sample too, that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread, with and without MSAA. For MSAA they also check that a pixel whose center is covered gets exactly the color it gets without MSAA, that a pixel with only its outer samples covered never takes its color from outside the triangle, that the resolve mixes exactly k / 4 of a color, and that a mesh drawn in two calls gives the same image as drawn in one.
 
@@ -254,6 +313,10 @@ docs/
 ├── api.md                          # Start page of the API reference
 ├── Doxyfile                        # Doxygen settings (make docs)
 └── media/                          # The README's animations and pictures (make media)
+examples/
+├── render_obj.cpp                  # OpenRast as a library: an OBJ model into a PPM image
+└── consumer/                       # A separate CMake project that uses the installed library
+cmake/                              # Templates for the CMake package, pkg-config file and version header
 bench/
 ├── compare_llvmpipe.cpp            # The same frames with OpenRast and with Mesa llvmpipe: image check and timing
 ├── run_compare.sh                  # Runs the check and every configuration of RESULTS.md (make compare)
@@ -273,6 +336,7 @@ tests/
 ├── fuzz/                           # libFuzzer targets (make fuzz) and their seeds
 └── data/                           # Test images and materials
 src/
+├── openrast.hpp                    # The library's one header to include
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark
 ├── main.cpp                        # CLI parsing and application startup
 ├── gtkui/                          # GTK4 window, input handling and real-time loop

@@ -10,6 +10,7 @@
 #include "texture.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 /**
@@ -54,3 +55,19 @@ struct mesh_t {
  * @return false when out of memory
  */
 bool mesh_build(const obj_model *model, const material_library_t *library, float crease_angle, mesh_t *mesh);
+
+/**
+ * @brief the crease angle of mesh_load_obj(), 60 degrees: a cube keeps its hard edges, a sphere gets smooth
+ */
+constexpr float MESH_DEFAULT_CREASE_ANGLE = 1.0471976f;
+
+/**
+ * @brief loads an obj file with its materials and textures into a render mesh: obj_load(), materials_load() and
+ *        mesh_build() with MESH_DEFAULT_CREASE_ANGLE in one call
+ * @param warnings when not null, gets what could be worked around: missing or broken texture files, materials that
+ *        aren't defined, ... (those parts get white)
+ * @param error when not null, gets why it failed
+ * @return false when the file can't be read, isn't a valid obj, or memory runs out
+ * @warning numbers are parsed with strtof, so the LC_NUMERIC locale must be "C", see obj_parse_file()
+ */
+bool mesh_load_obj(const char *path, mesh_t *mesh, std::vector<std::string> *warnings = nullptr, std::string *error = nullptr);

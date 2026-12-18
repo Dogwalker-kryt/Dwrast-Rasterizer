@@ -23,9 +23,6 @@
 #include <string>
 #include <vector>
 
-// corners without a vn in the file get smooth normals from the faces within this angle of their own face
-constexpr float MESH_CREASE_ANGLE = 1.0471976f; // 60 deg
-
 struct application_t {
     openrast::FB2 *frame_buffer_ = nullptr;
     openrast::DB *depth_buffer = nullptr;
@@ -103,6 +100,7 @@ inline bool load_model(application_t *state) {
 
     obj_model model{};
     if (!obj_load(state->obj_file_path, &model)) {
+        log_error("%s", model.error);
         obj_free(&model);
         return false;
     }
@@ -119,7 +117,7 @@ inline bool load_model(application_t *state) {
     const double materials_ms = elapsed_ms(materials_start);
 
     const auto build_start = std::chrono::steady_clock::now();
-    const bool built = mesh_build(&model, &library, MESH_CREASE_ANGLE, &state->mesh);
+    const bool built = mesh_build(&model, &library, MESH_DEFAULT_CREASE_ANGLE, &state->mesh);
     const size_t obj_vertices = model.vertex_count;
     const size_t obj_faces = model.face_count;
     const size_t material_count = model.material_name_count;

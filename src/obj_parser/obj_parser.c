@@ -4,14 +4,24 @@
  */
 
 #include "obj_parser.h"
-#include "../log.h"
 #include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include <math.h>
 
 #define OBJ_LINE_MAX 4096
 #define OBJ_MAX_FLOATS 7
+
+/**
+ * @brief puts the reason for a failure into model->error, the parser itself never prints anything
+ */
+static void set_error(obj_model *model, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(model->error, sizeof(model->error), format, args);
+    va_end(args);
+}
 
 static bool grow_array(void **array, size_t *capacity, const size_t needed, const size_t elem_size) {
     if (needed <= *capacity) return true;
@@ -208,7 +218,7 @@ bool obj_parse_file(FILE *file, obj_model *model) {
 
         const size_t len = strlen(line);
         if (len == sizeof(line) - 1 && line[len - 1] != '\n' && !feof(file)) {
-            log_error("obj line " ANSI_BOLD "%zu" ANSI_RESET " is longer than " ANSI_BOLD "%d" ANSI_RESET " chars", line_number, OBJ_LINE_MAX - 1);
+            set_error(model, "obj line %zu is longer than %d chars", line_number, OBJ_LINE_MAX - 1);
             return false;
         }
 
@@ -292,7 +302,7 @@ bool obj_parse_file(FILE *file, obj_model *model) {
     }
 
     if (ferror(file)) {
-        log_error("failed reading obj file");
+        set_error(model, "failed reading the obj file");
         return false;
     }
 
@@ -300,11 +310,11 @@ bool obj_parse_file(FILE *file, obj_model *model) {
 
 PARSE_ERROR:
     line[strcspn(line, "\r\n")] = '\0';
-    log_error("malformed obj " ANSI_GRAY "line %zu:" ANSI_RESET " " ANSI_BOLD "%s" ANSI_RESET, line_number, line);
+    set_error(model, "malformed obj line %zu: %.200s", line_number, line);
     return false;
 
 OOM:
-    log_error("out of memory while parsing obj " ANSI_GRAY "line %zu" ANSI_RESET, line_number);
+    set_error(model, "out of memory while parsing obj line %zu", line_number);
     return false;
 }
 
@@ -312,7 +322,7 @@ bool obj_load(const char *path, obj_model *model) {
     FILE *file = fopen(path, "r");
     if (!file) {
         memset(model, 0, sizeof(*model));
-        log_error("could not open obj file " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (%s)" ANSI_RESET, path, strerror(errno));
+        set_error(model, "could not open %.200s (%s)", path, strerror(errno));
         return false;
     }
 

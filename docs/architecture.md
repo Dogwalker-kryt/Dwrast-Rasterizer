@@ -44,6 +44,7 @@ flowchart TD
 
 | Path | Role |
 | --- | --- |
+| `src/openrast.hpp` | The header a program that uses the library includes; the library is everything below except `src/main.cpp`, `src/application.hpp` and `src/gtkui/` |
 | `src/main.cpp` | Command line parsing, creates the buffers and the renderer, starts the window or renders once |
 | `src/application.hpp` | Application state, `load_model()`, `rasterize_frame()`, `run_benchmark()` |
 | `src/obj_parser/` | Wavefront OBJ parser, written in C |
@@ -59,6 +60,8 @@ flowchart TD
 | `src/rasterizer/Framebuffer/` | `FB2` color buffer, `DB` depth buffer, PPM output |
 | `src/gtkui/` | The GTK4 window |
 | `src/rasterizer/openrast_rasterizer.hpp`, `simd/triangle_avx2.hpp` | The older flat-color path, used for the demo triangles without `-obj` |
+| `examples/render_obj.cpp` | The smallest program that renders a model with the library |
+| `cmake/` | Templates for the installed CMake package, the pkg-config file and `openrast_version.h` |
 
 ## Conventions
 
@@ -110,6 +113,8 @@ This happens once, in `load_model()`, before GTK starts: GTK switches the proces
      16 entries each, so the sampler can look up the level of 8 pixels with two AVX2 registers.
 4. **`fit_model_matrix()`** and **`fit_camera_distance()`** put the model in a unit sphere at the origin and move the
    camera back until that sphere fits the view.
+
+For programs that use the library, `mesh_load_obj()` does steps 1 to 3 in one call.
 
 ## A frame
 

@@ -12,9 +12,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Threads REQUIRED)
+include(GNUInstallDirs)
 
 # the interactive window. without GTK4 everything else still builds: rendering to PPM, the benchmark, the tests
 option(OPENRAST_GTK "Build the interactive GTK4 window (-gtk)" ON)
+if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    # used as a part of another project, the window only matters for the openrast program
+    set(OPENRAST_GTK OFF)
+endif()
 if(OPENRAST_GTK)
     find_package(PkgConfig)
     if(PKG_CONFIG_FOUND)
@@ -27,7 +32,20 @@ if(OPENRAST_GTK)
     endif()
 endif()
 
-# everything except the window, shared by the app and the tests
+# OpenRast used from another project (add_subdirectory, FetchContent) builds only the library by default
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(OPENRAST_TOP_LEVEL ON)
+else()
+    set(OPENRAST_TOP_LEVEL OFF)
+endif()
+option(OPENRAST_BUILD_APP "Build the openrast program" ${OPENRAST_TOP_LEVEL})
+option(OPENRAST_BUILD_TESTS "Build the unit tests (openrast_tests)" ${OPENRAST_TOP_LEVEL})
+option(OPENRAST_BUILD_EXAMPLES "Build the examples in examples/" ${OPENRAST_TOP_LEVEL})
+option(OPENRAST_INSTALL "Add the install rules (cmake --install)" ${OPENRAST_TOP_LEVEL})
+set(OPENRAST_ARCH "native" CACHE STRING
+    "-march= for OpenRast: native for the cpu it is built on, x86-64-v3 for any cpu with AVX2 and FMA")
+
+# the library: everything except the window
 set(OPENRAST_CORE_SOURCES
     src/rasterizer/vector/vec.c
     src/obj_parser/obj_parser.c
@@ -42,62 +60,108 @@ set(OPENRAST_CORE_SOURCES
     src/image/image.cpp
 )
 
-# link time optimization where the compiler and linker can do it (clang needs lld or the gold plugin for it)
-include(CheckIPOSupported)
-check_ipo_supported(RESULT OPENRAST_LTO OUTPUT OPENRAST_LTO_ERROR LANGUAGES C CXX)
-if(NOT OPENRAST_LTO)
-    message(STATUS "link time optimization not available: ${OPENRAST_LTO_ERROR}")
-endif()
-
 set(OPENRAST_COMPILE_OPTIONS
     -Wall
     -Wextra
     -Wpedantic
     -O3
-    -march=native
-    -mavx2
-    -mfma
+    -march=${OPENRAST_ARCH}
 )
 
-add_executable(openrast
-    src/main.cpp
-    ${OPENRAST_CORE_SOURCES}
-)
+# OPENRAST_VERSION_STRING and friends for code that uses the library
+configure_file(cmake/openrast_version.h.in ${PROJECT_BINARY_DIR}/generated/openrast_version.h @ONLY)
 
-target_compile_definitions(openrast
-    PRIVATE
-        OPENRAST_VERSION="${PROJECT_VERSION}"
+add_library(openrast_core ${OPENRAST_CORE_SOURCES})
+add_library(openrast::core ALIAS openrast_core)
+set_target_properties(openrast_core PROPERTIES OUTPUT_NAME openrast EXPORT_NAME core)
+target_include_directories(openrast_core
+    PUBLIC
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/generated>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/openrast>
 )
+target_compile_features(openrast_core PUBLIC cxx_std_17)
+# the headers use AVX2 and FMA intrinsics, so everything that includes them needs these too
+target_compile_options(openrast_core PRIVATE ${OPENRAST_COMPILE_OPTIONS} PUBLIC -mavx2 -mfma)
+target_link_libraries(openrast_core PUBLIC Threads::Threads)
 
-target_link_libraries(openrast
-    PRIVATE
-        Threads::Threads
-)
+if(OPENRAST_BUILD_APP)
+    add_executable(openrast src/main.cpp)
+    target_compile_definitions(openrast PRIVATE OPENRAST_VERSION="${PROJECT_VERSION}")
+    target_compile_options(openrast PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+    target_link_libraries(openrast PRIVATE openrast::core)
 
-if(OPENRAST_GTK)
-    target_sources(openrast PRIVATE src/gtkui/ui.cpp)
-    target_compile_definitions(openrast PRIVATE OPENRAST_HAVE_GTK=1)
-    target_link_libraries(openrast PRIVATE PkgConfig::GTK4)
+    if(OPENRAST_GTK)
+        target_sources(openrast PRIVATE src/gtkui/ui.cpp)
+        target_compile_definitions(openrast PRIVATE OPENRAST_HAVE_GTK=1)
+        target_link_libraries(openrast PRIVATE PkgConfig::GTK4)
+    endif()
 endif()
 
-target_compile_options(openrast PRIVATE ${OPENRAST_COMPILE_OPTIONS})
-set_property(TARGET openrast PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
+if(OPENRAST_BUILD_TESTS)
+    enable_testing()
 
-enable_testing()
+    add_executable(openrast_tests
+        tests/test_main.cpp
+        tests/test_image.cpp
+        tests/test_texture.cpp
+    )
+    target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+    target_link_libraries(openrast_tests PRIVATE openrast::core)
+    target_compile_definitions(openrast_tests PRIVATE OPENRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
 
-add_executable(openrast_tests
-    tests/test_main.cpp
-    tests/test_image.cpp
-    tests/test_texture.cpp
-    ${OPENRAST_CORE_SOURCES}
-)
+    add_test(NAME openrast_tests COMMAND openrast_tests)
+endif()
 
-target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
-set_property(TARGET openrast_tests PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
-target_link_libraries(openrast_tests PRIVATE Threads::Threads)
-target_compile_definitions(openrast_tests PRIVATE OPENRAST_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+if(OPENRAST_BUILD_EXAMPLES)
+    add_executable(render_obj examples/render_obj.cpp)
+    target_compile_options(render_obj PRIVATE ${OPENRAST_COMPILE_OPTIONS})
+    target_link_libraries(render_obj PRIVATE openrast::core)
+endif()
 
-add_test(NAME openrast_tests COMMAND openrast_tests)
+# cmake --install: the library, its headers, a CMake package for find_package(openrast) and a pkg-config file
+if(OPENRAST_INSTALL)
+    include(CMakePackageConfigHelpers)
+    set(OPENRAST_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/openrast)
+
+    install(TARGETS openrast_core EXPORT openrastTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(DIRECTORY src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/openrast
+        FILES_MATCHING
+            PATTERN "*.h"
+            PATTERN "*.hpp"
+            PATTERN "gtkui" EXCLUDE
+            PATTERN "application.hpp" EXCLUDE
+            PATTERN "log.h" EXCLUDE
+    )
+    install(FILES ${PROJECT_BINARY_DIR}/generated/openrast_version.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/openrast)
+    install(EXPORT openrastTargets NAMESPACE openrast:: DESTINATION ${OPENRAST_CMAKE_DIR})
+
+    configure_package_config_file(cmake/openrastConfig.cmake.in ${PROJECT_BINARY_DIR}/openrastConfig.cmake
+        INSTALL_DESTINATION ${OPENRAST_CMAKE_DIR})
+    # before 1.0 a new minor version may change the API
+    write_basic_package_version_file(${PROJECT_BINARY_DIR}/openrastConfigVersion.cmake COMPATIBILITY SameMinorVersion)
+    install(FILES ${PROJECT_BINARY_DIR}/openrastConfig.cmake ${PROJECT_BINARY_DIR}/openrastConfigVersion.cmake
+        DESTINATION ${OPENRAST_CMAKE_DIR})
+
+    # the prefix relative to the .pc file, so it still works after cmake --install --prefix somewhere else
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+        set(OPENRAST_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+    else()
+        file(RELATIVE_PATH OPENRAST_PC_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
+        string(REGEX REPLACE "/$" "" OPENRAST_PC_PREFIX "${OPENRAST_PC_PREFIX}")
+        set(OPENRAST_PC_PREFIX "\${pcfiledir}/${OPENRAST_PC_PREFIX}")
+    endif()
+    configure_file(cmake/openrast.pc.in ${PROJECT_BINARY_DIR}/openrast.pc @ONLY)
+    install(FILES ${PROJECT_BINARY_DIR}/openrast.pc DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+
+    if(OPENRAST_BUILD_APP)
+        install(TARGETS openrast RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    endif()
+endif()
 
 # libFuzzer targets for the file parsers and the renderer, clang only: make fuzz builds them into build-fuzz/
 option(OPENRAST_FUZZERS "Build the libFuzzer targets in tests/fuzz (needs clang)" OFF)
@@ -106,7 +170,7 @@ if(OPENRAST_FUZZERS)
                           -fno-sanitize-recover=undefined,float-cast-overflow -fno-omit-frame-pointer -g)
     foreach(target fuzz_image fuzz_model)
         add_executable(${target} tests/fuzz/${target}.cpp ${OPENRAST_CORE_SOURCES})
-        target_compile_options(${target} PRIVATE ${OPENRAST_FUZZ_FLAGS} -O1 -march=native -mavx2 -mfma)
+        target_compile_options(${target} PRIVATE ${OPENRAST_FUZZ_FLAGS} -O1 -march=${OPENRAST_ARCH} -mavx2 -mfma)
         target_link_options(${target} PRIVATE ${OPENRAST_FUZZ_FLAGS})
         target_link_libraries(${target} PRIVATE Threads::Threads)
     endforeach()
@@ -117,10 +181,8 @@ endif()
 option(OPENRAST_COMPARE "Build bench/compare_llvmpipe (needs the EGL and OpenGL headers, runs on Mesa's llvmpipe)" OFF)
 if(OPENRAST_COMPARE)
     find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
-    add_executable(compare_llvmpipe bench/compare_llvmpipe.cpp ${OPENRAST_CORE_SOURCES})
-    target_include_directories(compare_llvmpipe PRIVATE src)
+    add_executable(compare_llvmpipe bench/compare_llvmpipe.cpp)
     target_compile_options(compare_llvmpipe PRIVATE ${OPENRAST_COMPILE_OPTIONS})
     target_compile_definitions(compare_llvmpipe PRIVATE OPENRAST_HAVE_GTK=0)
-    set_property(TARGET compare_llvmpipe PROPERTY INTERPROCEDURAL_OPTIMIZATION ${OPENRAST_LTO})
-    target_link_libraries(compare_llvmpipe PRIVATE Threads::Threads OpenGL::OpenGL OpenGL::EGL)
+    target_link_libraries(compare_llvmpipe PRIVATE openrast::core OpenGL::OpenGL OpenGL::EGL)
 endif()

@@ -354,3 +354,23 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
     *mesh = mesh_t{};
     return false;
 }
+
+bool mesh_load_obj(const char *path, mesh_t *mesh, std::vector<std::string> *warnings, std::string *error) {
+    std::string unused_error;
+    std::string &reason = error ? *error : unused_error;
+    std::vector<std::string> unused_warnings;
+
+    obj_model model{};
+    if (!obj_load(path, &model)) {
+        reason = model.error;
+        obj_free(&model);
+        return false;
+    }
+
+    material_library_t library;
+    const bool built = materials_load(path, &model, &library, warnings ? warnings : &unused_warnings) &&
+                       mesh_build(&model, &library, MESH_DEFAULT_CREASE_ANGLE, mesh);
+    obj_free(&model);
+    if (!built) reason = "out of memory while loading the model";
+    return built;
+}

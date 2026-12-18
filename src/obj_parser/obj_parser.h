@@ -59,19 +59,20 @@ typedef struct obj_model {
     char **material_names;   // every usemtl name once, in the order they first appear
     size_t material_name_count;
 
+    char error[256];         // why obj_parse_file() or obj_load() failed, empty when they didn't
 } obj_model;
 
 /**
  * @brief parses v, vt, vn, f, mtllib and usemtl lines from an already opened obj file, everything else (o, g, s, ...) is skipped
  * @param file opened obj file
  * @param model gets zeroed and filled, must be freed with obj_free() even on failure
- * @return false on malformed input or out of memory
+ * @return false on malformed input or out of memory, model->error then says which (nothing gets printed)
  * @warning uses strtof, so the LC_NUMERIC locale must be "C" (gtk changes it, so parse before starting gtk)
  */
 bool obj_parse_file(FILE *file, obj_model *model);
 
 /**
- * @brief opens path and calls obj_parse_file()
+ * @brief opens path and calls obj_parse_file(), model->error also tells when the file can't be opened
  */
 bool obj_load(const char *path, obj_model *model);
 
