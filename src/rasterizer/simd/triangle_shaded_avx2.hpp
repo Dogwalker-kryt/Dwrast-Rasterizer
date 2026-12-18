@@ -2,7 +2,8 @@
 
 /**
  * @file
- * @brief the rasterizer of renderer_t: exact edge functions, the top left rule, depth test, perspective correct varyings and their derivatives
+ * @brief the rasterizer of renderer_t: exact edge functions, the top left rule, depth test, perspective correct varyings and their derivatives,
+ *        with one sample per pixel or 4x msaa
  */
 
 #include "../Framebuffer/Framebuffer.hpp"
@@ -49,7 +50,9 @@ constexpr float SUBPIXEL_STEPS = 16.0f;
  *        E = fma(-dy, px - ax, dx * (py - ay)): the differences are exact on the 1/16 grid and the fma rounds only
  *        once at the end, which can never change the sign or turn a value into 0 or away from 0. the one product
  *        rounded on its own is dx * (py - ay), it stays below 255 * 255 px = 2^24 subpixel units and fits the
- *        float mantissa, so the sign of E is always exact
+ *        float mantissa, so the sign of E is always exact. msaa samples are up to MSAA_REACH from the pixel center
+ *        and pixels up to MSAA_REACH outside the triangle get drawn, |py - ay| still stays below 256 px and
+ *        255 * 16 * 256 * 16 < 2^24
  */
 constexpr float EXACT_FLOAT_EXTENT = 255.0f;
 
@@ -57,6 +60,41 @@ constexpr float EXACT_FLOAT_EXTENT = 255.0f;
  * @brief edge values are multiples of 1 / 256 (two 1/16 factors multiplied), so anything above half of that is > 0
  */
 constexpr float POSITIVE_EDGE_THRESHOLD = 1.0f / 512.0f;
+
+/**
+ * @brief samples per pixel with msaa on
+ */
+constexpr int MSAA_SAMPLES = 4;
+
+/**
+ * @brief where the msaa samples sit, relative to the pixel center: the rotated grid of the usual 4x pattern
+ *        ((-2, -6), (6, -2), (-6, 2), (2, 6) in 1/16 pixels). every sample is on the subpixel grid, so the edge
+ *        functions stay exact and the top left rule keeps working for each sample on its own
+ */
+constexpr float MSAA_SAMPLE_X[MSAA_SAMPLES] = {-2.0f / SUBPIXEL_STEPS, 6.0f / SUBPIXEL_STEPS, -6.0f / SUBPIXEL_STEPS, 2.0f / SUBPIXEL_STEPS};
+constexpr float MSAA_SAMPLE_Y[MSAA_SAMPLES] = {-6.0f / SUBPIXEL_STEPS, -2.0f / SUBPIXEL_STEPS, 2.0f / SUBPIXEL_STEPS, 6.0f / SUBPIXEL_STEPS};
+
+/**
+ * @brief how far the msaa samples reach past the pixel center, in x and in y
+ */
+constexpr float MSAA_REACH = 6.0f / SUBPIXEL_STEPS;
+
+/**
+ * @brief where fill_triangle_shaded() draws to: one color and one depth plane per sample, each indexed like the framebuffer
+ */
+struct sample_target_t {
+    uint32_t *color; // plane of sample 0, ARGB
+    float *depth;    // plane of sample 0
+    size_t stride;   // pixels per row
+    size_t plane;    // pixels from one plane to the next, unused with one sample
+};
+
+/**
+ * @brief fb and db as the target of one sample per pixel
+ */
+__always_inline sample_target_t single_sample_target(FB2 *fb, DB *db) {
+    return {fb->buffer, db->buffer, fb->width, 0};
+}
 
 /**
  * @brief rounds a screen coordinate to the subpixel grid, |v| must stay below 2^19 so the grid is representable
@@ -111,30 +149,37 @@ __always_inline void setup_edges(const __m128 x, const __m128 y, edge_setup_t &o
 
 /**
  * @brief edge values for 8 pixels of a row in float, exact for triangles up to EXACT_FLOAT_EXTENT
+ * @note ox and oy move the point from the pixel center to a sample, all in exact steps of the subpixel grid
  */
 struct float_edges_t {
     __m256 dy[3];
     __m256 px_a[3];
+    __m256 lane_x; // x of every lane's point relative to the left pixel of the block
     float ax[3];
     float ay[3];
     float dx[3];
+    float row_y; // y of the point relative to the top of its pixel
 
-    __always_inline explicit float_edges_t(const edge_setup_t &e) {
+    float_edges_t() = default;
+
+    __always_inline explicit float_edges_t(const edge_setup_t &e, const float ox = 0.0f, const float oy = 0.0f) {
         for (int k = 0; k < 3; ++k) {
             dy[k] = _mm256_set1_ps(e.dy[k]);
             ax[k] = e.ax[k];
             ay[k] = e.ay[k];
             dx[k] = e.dx[k];
         }
+        lane_x = _mm256_add_ps(_mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f), _mm256_set1_ps(ox));
+        row_y = 0.5f + oy;
     }
 
     __always_inline void begin_tile(const int32_t tile_x) {
-        const __m256 px = _mm256_add_ps(_mm256_set1_ps(static_cast<float>(tile_x)), _mm256_setr_ps(0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f));
+        const __m256 px = _mm256_add_ps(_mm256_set1_ps(static_cast<float>(tile_x)), lane_x);
         for (int k = 0; k < 3; ++k) px_a[k] = _mm256_sub_ps(px, _mm256_set1_ps(ax[k]));
     }
 
     __always_inline void row(const int32_t y, __m256 *out) const {
-        const float py = static_cast<float>(y) + 0.5f;
+        const float py = static_cast<float>(y) + row_y;
         for (int k = 0; k < 3; ++k) out[k] = _mm256_fnmadd_ps(dy[k], px_a[k], _mm256_set1_ps(dx[k] * (py - ay[k])));
     }
 };
@@ -147,23 +192,31 @@ struct double_edges_t {
     __m256d dy[3];
     __m256d px_a_low[3];
     __m256d px_a_high[3];
+    __m256d lane_x_low;
+    __m256d lane_x_high;
     double ax[3];
     double ay[3];
     double dx[3];
+    double row_y;
 
-    __always_inline explicit double_edges_t(const edge_setup_t &e) {
+    double_edges_t() = default;
+
+    __always_inline explicit double_edges_t(const edge_setup_t &e, const float ox = 0.0f, const float oy = 0.0f) {
         for (int k = 0; k < 3; ++k) {
             dy[k] = _mm256_set1_pd(e.dy[k]);
             ax[k] = e.ax[k];
             ay[k] = e.ay[k];
             dx[k] = e.dx[k];
         }
+        lane_x_low = _mm256_add_pd(_mm256_setr_pd(0.5, 1.5, 2.5, 3.5), _mm256_set1_pd(ox));
+        lane_x_high = _mm256_add_pd(_mm256_setr_pd(4.5, 5.5, 6.5, 7.5), _mm256_set1_pd(ox));
+        row_y = 0.5 + static_cast<double>(oy);
     }
 
     __always_inline void begin_tile(const int32_t tile_x) {
         const __m256d x = _mm256_set1_pd(static_cast<double>(tile_x));
-        const __m256d px_low = _mm256_add_pd(x, _mm256_setr_pd(0.5, 1.5, 2.5, 3.5));
-        const __m256d px_high = _mm256_add_pd(x, _mm256_setr_pd(4.5, 5.5, 6.5, 7.5));
+        const __m256d px_low = _mm256_add_pd(x, lane_x_low);
+        const __m256d px_high = _mm256_add_pd(x, lane_x_high);
         for (int k = 0; k < 3; ++k) {
             px_a_low[k] = _mm256_sub_pd(px_low, _mm256_set1_pd(ax[k]));
             px_a_high[k] = _mm256_sub_pd(px_high, _mm256_set1_pd(ax[k]));
@@ -171,7 +224,7 @@ struct double_edges_t {
     }
 
     __always_inline void row(const int32_t y, __m256 *out) const {
-        const double py = static_cast<double>(y) + 0.5;
+        const double py = static_cast<double>(y) + row_y;
         for (int k = 0; k < 3; ++k) {
             const __m256d c = _mm256_set1_pd(dx[k] * (py - ay[k]));
             const __m128 low = _mm256_cvtpd_ps(_mm256_fnmadd_pd(dy[k], px_a_low[k], c));
@@ -180,6 +233,114 @@ struct double_edges_t {
         }
     }
 };
+
+/**
+ * @brief the edge values of every sample, each one computed on its own with Base (float_edges_t or double_edges_t)
+ * @note row() gives ev[s][k], edge k at sample s, and with msaa also the edges at the pixel centers when center
+ *       isn't null. center_row() gives only those
+ */
+template <int S, typename Base>
+struct per_sample_edges_t {
+    Base samples[S];
+    Base pixel_center; // only used with msaa, with one sample the sample is the pixel center
+
+    __always_inline explicit per_sample_edges_t(const edge_setup_t &e) {
+        if constexpr (S == 1) {
+            samples[0] = Base(e);
+        } else {
+            for (int s = 0; s < S; ++s) samples[s] = Base(e, MSAA_SAMPLE_X[s], MSAA_SAMPLE_Y[s]);
+            pixel_center = Base(e);
+        }
+    }
+
+    __always_inline void begin_tile(const int32_t tile_x) {
+        for (int s = 0; s < S; ++s) samples[s].begin_tile(tile_x);
+        if constexpr (S > 1) pixel_center.begin_tile(tile_x);
+    }
+
+    __always_inline void row(const int32_t y, __m256 (*ev)[3], __m256 *center) const {
+        for (int s = 0; s < S; ++s) samples[s].row(y, ev[s]);
+        if (center) center_row(y, center);
+    }
+
+    __always_inline void center_row(const int32_t y, __m256 *out) const {
+        pixel_center.row(y, out);
+    }
+};
+
+/**
+ * @brief triangles up to this many pixels wide and high have edge values below 2^24 / 256 = 65536 px^2, even for lanes up
+ *        to 8 px past their bounds: |E| <= 2 * 160 * (160 + 9) < 65536. so every edge value is exact in float, and so
+ *        is the sum of two of them, the value at a sample is the one at the pixel center plus an exact constant
+ */
+constexpr float OFFSET_EDGES_EXTENT = 160.0f;
+
+/**
+ * @brief msaa edge values for triangles up to OFFSET_EDGES_EXTENT: one exact evaluation at the pixel center, then
+ *        one add per sample instead of a whole evaluation
+ */
+template <int S>
+struct center_offset_edges_t {
+    float_edges_t pixel_center;
+    __m256 offset[S][3]; // how much edge k changes from the pixel center to sample s, exact multiples of 1 / 256
+
+    __always_inline explicit center_offset_edges_t(const edge_setup_t &e) : pixel_center(e) {
+        for (int s = 0; s < S; ++s) {
+            for (int k = 0; k < 3; ++k) {
+                // dx and dy are multiples of 1/16 and the offsets too, all exact in double and still exact back in float
+                const double change = static_cast<double>(e.dx[k]) * MSAA_SAMPLE_Y[s] - static_cast<double>(e.dy[k]) * MSAA_SAMPLE_X[s];
+                offset[s][k] = _mm256_set1_ps(static_cast<float>(change));
+            }
+        }
+    }
+
+    __always_inline void begin_tile(const int32_t tile_x) { pixel_center.begin_tile(tile_x); }
+
+    __always_inline void row(const int32_t y, __m256 (*ev)[3], __m256 *center) const {
+        __m256 at_center[3];
+        pixel_center.row(y, at_center);
+        for (int s = 0; s < S; ++s) {
+            for (int k = 0; k < 3; ++k) ev[s][k] = _mm256_add_ps(at_center[k], offset[s][k]);
+        }
+        if (center) {
+            for (int k = 0; k < 3; ++k) center[k] = at_center[k];
+        }
+    }
+
+    __always_inline void center_row(const int32_t y, __m256 *out) const {
+        pixel_center.row(y, out);
+    }
+};
+
+enum block_cover_t {
+    BLOCK_OUTSIDE, // no sample of the block is inside the triangle
+    BLOCK_PARTIAL,
+    BLOCK_INSIDE,  // every sample is
+};
+
+/**
+ * @brief msaa: whether all samples of the pixels [x, x + 7] x [y, y + rows - 1] are inside the triangle, or none
+ * @note exact: the rectangle around the samples has its corners on the subpixel grid, where double holds the edge values
+ *       exactly, and an edge function is linear, so its smallest and largest value in the rectangle are at the corners
+ */
+__always_inline block_cover_t classify_block(const edge_setup_t &e, const int32_t x, const int32_t y, const int32_t rows) {
+    const double x0 = x + (0.5 - MSAA_REACH);
+    const double x1 = x + (7.5 + MSAA_REACH);
+    const double y0 = y + (0.5 - MSAA_REACH);
+    const double y1 = y + (rows - 0.5 + MSAA_REACH);
+    const __m256d cx = _mm256_setr_pd(x0, x1, x0, x1);
+    const __m256d cy = _mm256_setr_pd(y0, y0, y1, y1);
+
+    bool inside = true;
+    for (int k = 0; k < 3; ++k) {
+        const __m256d dy_px = _mm256_mul_pd(_mm256_set1_pd(e.dy[k]), _mm256_sub_pd(cx, _mm256_set1_pd(e.ax[k])));
+        const __m256d value = _mm256_fmsub_pd(_mm256_set1_pd(e.dx[k]), _mm256_sub_pd(cy, _mm256_set1_pd(e.ay[k])), dy_px);
+        const int at_least = _mm256_movemask_pd(_mm256_cmp_pd(value, _mm256_set1_pd(e.threshold[k]), _CMP_GE_OQ));
+        if (at_least == 0) return BLOCK_OUTSIDE;
+        inside &= at_least == 0xF;
+    }
+    return inside ? BLOCK_INSIDE : BLOCK_PARTIAL;
+}
 
 /**
  * @brief smallest / largest of lanes 0 to 2, lane 3 has to be a copy of one of them
@@ -203,17 +364,19 @@ __always_inline int32_t clamp_to_int(const float v, const int32_t lo, const int3
 
 /**
  * @brief the pixels whose center (x + 0.5, y + 0.5) can be inside the triangle, clamped to rect
+ * @param reach 0 for one sample per pixel, MSAA_REACH for msaa: then it's the pixels with any sample that can be inside
  * @return false when there is no such pixel, tiny triangles often fall between pixel centers
  */
 __always_inline bool triangle_pixel_bounds(const float x0, const float y0, const float x1, const float y1,
-                                           const float x2, const float y2, const pixel_rect_t &rect, pixel_rect_t *out) {
+                                           const float x2, const float y2, const pixel_rect_t &rect, pixel_rect_t *out,
+                                           const float reach = 0.0f) {
     const __m128 xs = _mm_setr_ps(x0, x1, x2, x0);
     const __m128 ys = _mm_setr_ps(y0, y1, y2, y0);
 
-    out->min_x = clamp_to_int(std::ceil(min_lane(xs) - 0.5f), rect.min_x, rect.max_x + 1);
-    out->max_x = clamp_to_int(std::floor(max_lane(xs) - 0.5f), rect.min_x - 1, rect.max_x);
-    out->min_y = clamp_to_int(std::ceil(min_lane(ys) - 0.5f), rect.min_y, rect.max_y + 1);
-    out->max_y = clamp_to_int(std::floor(max_lane(ys) - 0.5f), rect.min_y - 1, rect.max_y);
+    out->min_x = clamp_to_int(std::ceil(min_lane(xs) - (0.5f + reach)), rect.min_x, rect.max_x + 1);
+    out->max_x = clamp_to_int(std::floor(max_lane(xs) - (0.5f - reach)), rect.min_x - 1, rect.max_x);
+    out->min_y = clamp_to_int(std::ceil(min_lane(ys) - (0.5f + reach)), rect.min_y, rect.max_y + 1);
+    out->max_y = clamp_to_int(std::floor(max_lane(ys) - (0.5f - reach)), rect.min_y - 1, rect.max_y);
     return out->min_x <= out->max_x && out->min_y <= out->max_y;
 }
 
@@ -235,11 +398,16 @@ struct shader_derivatives<Shader, std::void_t<decltype(Shader::DERIVATIVES)>> {
 };
 
 /**
- * @brief the pixel loop of fill_triangle_shaded(), Edges computes the edge values of a row
+ * @brief the pixel loop of fill_triangle_shaded(), Edges computes the edge values of a row for every sample
+ *        (per_sample_edges_t or center_offset_edges_t)
+ * @tparam S samples per pixel, 1 or MSAA_SAMPLES
+ * @param classify_blocks msaa: look for blocks that are all inside or outside first, only pays off for bigger triangles
  */
-template <int N, typename Edges, typename Shader>
-inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, const int i1, const int i2, const float area,
-                               const edge_setup_t &edges, const pixel_rect_t &bounds, const Shader &shader) {
+template <int N, int S, typename Edges, typename Shader>
+inline void fill_triangle_core(const sample_target_t &target, const raster_triangle_t<N> &tri, const int i1, const int i2, const float area,
+                               const edge_setup_t &edges, const pixel_rect_t &bounds, const bool classify_blocks, const Shader &shader) {
+    static_assert(S == 1 || S == MSAA_SAMPLES, "1 sample or msaa");
+
     Edges edge_values(edges);
 
     const __m256 threshold01 = _mm256_set1_ps(edges.threshold[0]);
@@ -288,44 +456,112 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
         var_step2[i] = _mm256_set1_ps(tri.var[i2][i] - tri.var[0][i]);
     }
 
+    // msaa takes the depth at the pixel center and adds how much it changes from there to each sample. that makes
+    // a sample's depth the same however its edge values were found (or not at all, inside a BLOCK_INSIDE block)
+    [[maybe_unused]] __m256 z_offset[S];
+    if constexpr (S > 1) {
+        for (int s = 0; s < S; ++s) {
+            const float change20 = edges.dx[2] * MSAA_SAMPLE_Y[s] - edges.dy[2] * MSAA_SAMPLE_X[s];
+            const float change01 = edges.dx[0] * MSAA_SAMPLE_Y[s] - edges.dy[0] * MSAA_SAMPLE_X[s];
+            z_offset[s] = _mm256_set1_ps((tri.z[i1] - tri.z[0]) * inv_area * change20 + (tri.z[i2] - tri.z[0]) * inv_area * change01);
+        }
+    }
+
     const __m256i lane_index = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
     const __m256 one = _mm256_set1_ps(1.0f);
-    const size_t stride = fb->width;
+    [[maybe_unused]] const __m256 zero = _mm256_setzero_ps();
+    const size_t stride = target.stride;
 
     for (int32_t tile_y = bounds.min_y; tile_y <= bounds.max_y; tile_y += 8) {
         const int32_t rows = std::min(8, bounds.max_y - tile_y + 1);
 
         for (int32_t tile_x = bounds.min_x; tile_x <= bounds.max_x; tile_x += 8) {
             const __m256i valid = _mm256_cmpgt_epi32(_mm256_set1_epi32(bounds.max_x - tile_x + 1), lane_index);
+
+            // msaa: blocks that are all inside or all outside are known without looking at the samples, which
+            // saves most of the work for big triangles
+            [[maybe_unused]] bool all_inside = false;
+            if (S > 1 && classify_blocks) {
+                const block_cover_t cover = classify_block(edges, tile_x, tile_y, rows);
+                if (cover == BLOCK_OUTSIDE) continue;
+                all_inside = cover == BLOCK_INSIDE;
+            }
             edge_values.begin_tile(tile_x);
 
             for (int32_t row = 0; row < rows; ++row) {
                 const int32_t y = tile_y + row;
 
-                __m256 ev[3];
-                edge_values.row(y, ev);
-                const __m256 ev01 = ev[0];
-                const __m256 ev12 = ev[1];
-                const __m256 ev20 = ev[2];
-
-                const __m256i coverage = _mm256_and_si256(
-                    _mm256_and_si256(
-                        _mm256_castps_si256(_mm256_cmp_ps(ev01, threshold01, _CMP_GE_OQ)),
-                        _mm256_castps_si256(_mm256_cmp_ps(ev12, threshold12, _CMP_GE_OQ))),
-                    _mm256_and_si256(
-                        _mm256_castps_si256(_mm256_cmp_ps(ev20, threshold20, _CMP_GE_OQ)),
-                        valid));
-                if (_mm256_testz_si256(coverage, coverage)) continue;
+                // ev[s][0] is ev01, [1] ev12, [2] ev20 at sample s, center the same at the pixel centers (msaa only)
+                __m256 ev[S][3];
+                [[maybe_unused]] __m256 center[3];
+                __m256i coverage[S];
+                if (S > 1 && all_inside) {
+                    edge_values.center_row(y, center);
+                    for (int s = 0; s < S; ++s) coverage[s] = valid;
+                } else {
+                    edge_values.row(y, ev, S > 1 ? center : nullptr);
+                    __m256i any_coverage = _mm256_setzero_si256();
+                    for (int s = 0; s < S; ++s) {
+                        coverage[s] = _mm256_and_si256(
+                            _mm256_and_si256(
+                                _mm256_castps_si256(_mm256_cmp_ps(ev[s][0], threshold01, _CMP_GE_OQ)),
+                                _mm256_castps_si256(_mm256_cmp_ps(ev[s][1], threshold12, _CMP_GE_OQ))),
+                            _mm256_and_si256(
+                                _mm256_castps_si256(_mm256_cmp_ps(ev[s][2], threshold20, _CMP_GE_OQ)),
+                                valid));
+                        any_coverage = _mm256_or_si256(any_coverage, coverage[s]);
+                    }
+                    if (_mm256_testz_si256(any_coverage, any_coverage)) continue;
+                }
 
                 const size_t index = static_cast<size_t>(y) * stride + static_cast<size_t>(tile_x);
-                const __m256 z = _mm256_fmadd_ps(z_step1, ev20, _mm256_fmadd_ps(z_step2, ev01, z0));
 
-                // only covered lanes get loaded, the others could be past the end of the buffer
-                const __m256 stored_z = _mm256_maskload_ps(&db->buffer[index], coverage);
-                const __m256i pass = _mm256_and_si256(coverage, _mm256_castps_si256(_mm256_cmp_ps(z, stored_z, _CMP_LT_OQ)));
-                if (_mm256_testz_si256(pass, pass)) continue;
+                __m256 z[S];
+                if constexpr (S == 1) {
+                    z[0] = _mm256_fmadd_ps(z_step1, ev[0][2], _mm256_fmadd_ps(z_step2, ev[0][0], z0));
+                } else {
+                    const __m256 z_center = _mm256_fmadd_ps(z_step1, center[2], _mm256_fmadd_ps(z_step2, center[0], z0));
+                    for (int s = 0; s < S; ++s) z[s] = _mm256_add_ps(z_center, z_offset[s]);
+                }
 
-                _mm256_maskstore_ps(&db->buffer[index], pass, z);
+                __m256i pass[S];
+                __m256i any_pass = _mm256_setzero_si256();
+                for (int s = 0; s < S; ++s) {
+                    // only covered lanes get loaded, the others could be past the end of the buffer
+                    float *depth = target.depth + static_cast<size_t>(s) * target.plane + index;
+                    const __m256 stored_z = _mm256_maskload_ps(depth, coverage[s]);
+                    pass[s] = _mm256_and_si256(coverage[s], _mm256_castps_si256(_mm256_cmp_ps(z[s], stored_z, _CMP_LT_OQ)));
+                    any_pass = _mm256_or_si256(any_pass, pass[s]);
+                }
+                if (_mm256_testz_si256(any_pass, any_pass)) continue;
+
+                for (int s = 0; s < S; ++s) _mm256_maskstore_ps(target.depth + static_cast<size_t>(s) * target.plane + index, pass[s], z[s]);
+
+                // msaa shades once per pixel: at the center when the triangle covers it, so the inside of a triangle looks
+                // just like without msaa, else at the first sample that passed, so it never shades outside the triangle.
+                // when all samples are inside the center is too, it's their average and the edge functions are linear
+                __m256 ev01;
+                __m256 ev20;
+                if constexpr (S == 1) {
+                    ev01 = ev[0][0];
+                    ev20 = ev[0][2];
+                } else if (all_inside) {
+                    ev01 = center[0];
+                    ev20 = center[2];
+                } else {
+                    ev01 = ev[S - 1][0];
+                    ev20 = ev[S - 1][2];
+                    for (int s = S - 2; s >= 0; --s) {
+                        const __m256 mask = _mm256_castsi256_ps(pass[s]);
+                        ev01 = _mm256_blendv_ps(ev01, ev[s][0], mask);
+                        ev20 = _mm256_blendv_ps(ev20, ev[s][2], mask);
+                    }
+
+                    const __m256 inside = _mm256_and_ps(_mm256_and_ps(_mm256_cmp_ps(center[0], zero, _CMP_GE_OQ), _mm256_cmp_ps(center[1], zero, _CMP_GE_OQ)),
+                                                        _mm256_cmp_ps(center[2], zero, _CMP_GE_OQ));
+                    ev01 = _mm256_blendv_ps(ev01, center[0], inside);
+                    ev20 = _mm256_blendv_ps(ev20, center[2], inside);
+                }
 
                 __m256i color;
                 if constexpr (N == 0) {
@@ -359,25 +595,31 @@ inline void fill_triangle_core(FB2 *fb, DB *db, const raster_triangle_t<N> &tri,
                     }
                 }
 
-                _mm256_maskstore_epi32(reinterpret_cast<int *>(&fb->buffer[index]), pass, color);
+                for (int s = 0; s < S; ++s) {
+                    _mm256_maskstore_epi32(reinterpret_cast<int *>(target.color + static_cast<size_t>(s) * target.plane + index), pass[s], color);
+                }
             }
         }
     }
 }
 
 /**
- * @brief depth tests and shades every pixel center inside the triangle, 8 pixels at a time
+ * @brief depth tests and shades every pixel center (or msaa sample) inside the triangle, 8 pixels at a time
+ * @tparam S samples per pixel: 1, or MSAA_SAMPLES for 4x msaa, which tests coverage and depth for every sample
+ *         but shades once per pixel and stores that color in every sample that passed
+ * @param target the planes to draw to, single_sample_target() for a plain fb and db
  * @param tri corners must be snapped with snap_to_subpixel()
  * @param area from triangle_area_exact(), either winding gets filled, must not be 0
- * @param bounds from triangle_pixel_bounds(), must lie inside fb and db
+ * @param bounds from triangle_pixel_bounds() (with MSAA_REACH for msaa), must lie inside the target
  * @param shader __m256i shade(const __m256 *varyings) const, returns 8 packed ARGB colors.
  *        it only runs for pixels that passed the depth test
  * @note the edge functions are computed exactly (in float for small triangles, in double for big ones), so
- *       the top left rule works: triangles sharing edges or vertices never leave a gap or draw a pixel twice
+ *       the top left rule works: triangles sharing edges or vertices never leave a gap or draw a pixel (or sample) twice
  * @note the result of a pixel never depends on bounds, so splitting the screen into tiles gives the same image
  */
-template <int N, typename Shader>
-inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, const float area, const pixel_rect_t &bounds, const Shader &shader) {
+template <int S = 1, int N, typename Shader>
+inline void fill_triangle_shaded(const sample_target_t &target, const raster_triangle_t<N> &tri, const float area, const pixel_rect_t &bounds,
+                                 const Shader &shader) {
     // walk the corners as 0, i1, i2 so the area is always positive
     const int flip = area < 0.0f;
     const int i1 = 1 + flip;
@@ -390,11 +632,27 @@ inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tr
     setup_edges(xs, ys, edges);
 
     const float extent = std::max(max_lane(xs) - min_lane(xs), max_lane(ys) - min_lane(ys));
-    if (extent <= EXACT_FLOAT_EXTENT) {
-        fill_triangle_core<N, float_edges_t>(fb, db, tri, i1, i2, std::fabs(area), edges, bounds, shader);
-    } else {
-        fill_triangle_core<N, double_edges_t>(fb, db, tri, i1, i2, std::fabs(area), edges, bounds, shader);
+    // below that a triangle hardly ever has a block all inside, the test would cost more than it saves
+    const bool classify_blocks = extent >= 16.0f;
+    if constexpr (S > 1) {
+        if (extent <= OFFSET_EDGES_EXTENT) {
+            fill_triangle_core<N, S, center_offset_edges_t<S>>(target, tri, i1, i2, std::fabs(area), edges, bounds, classify_blocks, shader);
+            return;
+        }
     }
+    if (extent <= EXACT_FLOAT_EXTENT) {
+        fill_triangle_core<N, S, per_sample_edges_t<S, float_edges_t>>(target, tri, i1, i2, std::fabs(area), edges, bounds, classify_blocks, shader);
+    } else {
+        fill_triangle_core<N, S, per_sample_edges_t<S, double_edges_t>>(target, tri, i1, i2, std::fabs(area), edges, bounds, classify_blocks, shader);
+    }
+}
+
+/**
+ * @brief one sample per pixel straight into fb and db
+ */
+template <int N, typename Shader>
+inline void fill_triangle_shaded(FB2 *fb, DB *db, const raster_triangle_t<N> &tri, const float area, const pixel_rect_t &bounds, const Shader &shader) {
+    fill_triangle_shaded<1>(single_sample_target(fb, db), tri, area, bounds, shader);
 }
 
 } // namespace openrast::simd

@@ -37,6 +37,8 @@ struct render_settings_t {
     shade_mode_t shade = SHADE_SMOOTH;
     bool cull_backfaces = false; // only correct for closed models, open ones get holes where you see their back
     texture_filter_t filter = FILTER_TRILINEAR;
+    // samples per pixel: 1, or 4 for 4x msaa (smooth edges, shaded once per pixel), anything else counts as 1
+    uint8_t msaa = 1;
 };
 
 /**
@@ -63,6 +65,12 @@ public:
      * @param db same size as fb, gets depth tested against
      * @param clear_color when set fb gets cleared to it and db to infinity first, faster than clearing them
      *        yourself because every thread clears its own tiles. without it they keep what they have
+     * @note with settings->msaa = 4 the triangles go into 4 color and depth samples per pixel that the renderer
+     *       keeps (32 bytes per pixel), fb then gets the average color and db the closest depth of the samples,
+     *       in the tiles this call drew into (or cleared). a call without clear_color draws on top of the samples the last
+     *       msaa call into the same fb and db left, so the edges between several meshes stay smooth too (after a
+     *       call without msaa or into other buffers the samples start from fb and db instead). the renderer can't
+     *       see what you draw into fb yourself, do that after the last render_mesh() of a frame
      */
     void render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                      const camera_t *camera, const render_settings_t *settings, const color_t *clear_color);

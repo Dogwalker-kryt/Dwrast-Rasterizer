@@ -41,6 +41,34 @@ jobs:
           python3 scripts/gen_test_models.py models/textured_torus.obj
           ./build/openrast -obj models/textured_torus.obj -z -ppm torus.ppm
 
+  library:
+    name: install and use as a library
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config
+      # only the library, the way another project would build it
+      - name: build and install
+        run: |
+          cmake -S . -B build -G Ninja -DOPENRAST_BUILD_APP=OFF -DOPENRAST_BUILD_TESTS=OFF -DOPENRAST_BUILD_EXAMPLES=OFF
+          cmake --build build
+          cmake --install build --prefix "$PWD/prefix"
+      - name: model
+        run: python3 scripts/gen_test_models.py models/textured_torus.obj
+      - name: find_package
+        run: |
+          cmake -S examples/consumer -B build-consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build build-consumer
+          ./build-consumer/render_obj models/textured_torus.obj torus.ppm 320 240
+      - name: pkg-config
+        env:
+          PKG_CONFIG_PATH: ${{ github.workspace }}/prefix/lib/pkgconfig
+        run: |
+          g++ -std=c++17 -O2 examples/render_obj.cpp $(pkg-config --cflags --libs openrast) -o render_obj_pc
+          ./render_obj_pc models/textured_torus.obj torus_pc.ppm 320 240
+          cmp torus.ppm torus_pc.ppm
+
   sanitizers:
     name: address and undefined behavior sanitizers
     runs-on: ubuntu-24.04

@@ -12,7 +12,7 @@ running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#r
 | Task | Look at |
 | --- | --- |
 | Draw a mesh | `renderer_t` and `renderer_t::render_mesh()` in `render/renderer.hpp`, `render_settings_t` |
-| Load a model | `obj_load()` in `obj_parser/obj_parser.h`, `materials_load()` in `render/material.hpp`, `mesh_build()` and `mesh_t` in `render/mesh.hpp` |
+| Load a model | `mesh_load_obj()` and `mesh_t` in `render/mesh.hpp`; step by step `obj_load()` in `obj_parser/obj_parser.h`, `materials_load()` in `render/material.hpp`, `mesh_build()` |
 | Place the camera | `camera_t`, `fit_model_matrix()`, `fit_camera_distance()`, `camera_orbit()` in `render/camera.hpp` |
 | Color and depth buffers | `openrast::FB2`, `openrast::DB`, `openrast::create_FB2()`, `openrast::write_ppm_FB2()` in `rasterizer/Framebuffer/Framebuffer.hpp` |
 | Rasterize a triangle yourself | `openrast::simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
@@ -23,30 +23,17 @@ running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#r
 
 ## Rendering a model to a PPM file
 
-This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -ppm model.ppm`, without the logging:
+This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -ppm model.ppm`, without the logging.
+`openrast.hpp` includes every header of the library:
 
 ```cpp
-#include "obj_parser/obj_parser.h"
-#include "rasterizer/colors.h"
-#include "render/camera.hpp"
-#include "render/material.hpp"
-#include "render/mesh.hpp"
-#include "render/renderer.hpp"
+#include <openrast.hpp>
 
-bool render_to_ppm(const char *obj_path, const char *ppm_path) {
-    obj_model model{};
-    if (!obj_load(obj_path, &model)) {
-        obj_free(&model);
-        return false;
-    }
-
-    material_library_t library;
-    std::vector<std::string> warnings; // textures that could not be loaded, unknown materials, ...
+bool render_to_ppm(const char *obj_path, const char *ppm_path, std::string *error) {
+    // obj_load(), materials_load() and mesh_build() in one call
     mesh_t mesh;
-    const bool built = materials_load(obj_path, &model, &library, &warnings) &&
-                       mesh_build(&model, &library, 1.0471976f /* 60 degree crease angle */, &mesh);
-    obj_free(&model);
-    if (!built) return false;
+    std::vector<std::string> warnings; // textures that could not be loaded, unknown materials, ...
+    if (!mesh_load_obj(obj_path, &mesh, &warnings, error)) return false;
 
     // the model in a unit sphere at the origin, the camera far enough back to see all of it
     const mat4f_t model_matrix = fit_model_matrix(&mesh);
@@ -56,7 +43,8 @@ bool render_to_ppm(const char *obj_path, const char *ppm_path) {
     openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
     openrast::DB *db = openrast::create_DB(1920, 1080);
     renderer_t renderer(0);           // one thread per physical core
-    const render_settings_t settings; // smooth shading, trilinear filtering, no culling
+    render_settings_t settings;       // smooth shading, trilinear filtering, no culling
+    settings.msaa = 4;                // smooth edges
     const color_t background = BLACK;
     renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
 
@@ -67,8 +55,20 @@ bool render_to_ppm(const char *obj_path, const char *ppm_path) {
 }
 ```
 
-Link it with the sources listed in `OPENRAST_CORE_SOURCES` in `CMakeLists.txt` and compile with AVX2 and FMA
-(`-mavx2 -mfma`).
+`examples/render_obj.cpp` is the same as a complete program. To build it, link `openrast::core` in CMake (after
+`add_subdirectory()`, `FetchContent` or `find_package(openrast)`) or use `pkg-config --cflags --libs openrast`; the
+README's "Use as a library" shows all three. Code that includes the headers needs AVX2 and FMA (`-mavx2 -mfma`), both
+ways add them. The version is in `openrast_version.h`: `OPENRAST_VERSION_MAJOR`, `OPENRAST_VERSION_MINOR`,
+`OPENRAST_VERSION_PATCH` and `OPENRAST_VERSION_STRING`.
+
+`mesh_load_obj()` does the three steps of loading a model in one call. To change something in between, for example
+the materials or the crease angle, call them yourself: `obj_load()` (on failure `obj_model::error` says why),
+`materials_load()`, `mesh_build()` and `obj_free()`.
+
+Several meshes go into one image with several `render_mesh()` calls: the first with a clear color, the others with
+`nullptr`. A call for a small mesh costs about as much as with one thread, the other threads only start when there is
+enough to draw. With MSAA the renderer keeps its samples between those calls, so the edges between the meshes are smooth too;
+draw into `fb` yourself only after the last call, because the renderer can't see such changes.
 
 ## Conventions
 
