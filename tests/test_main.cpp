@@ -26,9 +26,53 @@ int g_checks = 0;
 int g_failures = 0;
 
 /**
- * @brief fills one flat triangle at depth 0, pixels it draws get counted in hits and the buffers cleared again
+ * @brief color and depth planes for 1 sample per pixel or 4 msaa samples, like the renderer keeps them
  */
-static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vector<int> &hits) {
+struct sample_planes_t {
+    int samples;
+    uint32_t width;
+    uint32_t height;
+    std::vector<uint32_t> color;
+    std::vector<float> depth;
+
+    sample_planes_t(const int s, const uint32_t w, const uint32_t h)
+        : samples(s), width(w), height(h), color(static_cast<size_t>(s) * w * h, 0), depth(static_cast<size_t>(s) * w * h, INFINITY) {}
+
+    size_t plane() const { return static_cast<size_t>(width) * height; }
+    size_t index(const int s, const int32_t x, const int32_t y) const {
+        return static_cast<size_t>(s) * plane() + static_cast<size_t>(y) * width + static_cast<size_t>(x);
+    }
+    openrast::simd::sample_target_t target() { return {color.data(), depth.data(), width, plane()}; }
+    pixel_rect_t rect() const { return {0, 0, static_cast<int32_t>(width) - 1, static_cast<int32_t>(height) - 1}; }
+    // where sample s sits relative to the pixel center
+    float sample_x(const int s) const { return samples > 1 ? openrast::simd::MSAA_SAMPLE_X[s] : 0.0f; }
+    float sample_y(const int s) const { return samples > 1 ? openrast::simd::MSAA_SAMPLE_Y[s] : 0.0f; }
+};
+
+/**
+ * @brief fills tri into planes with as many samples as they have
+ * @return false when it covers no pixel, else bounds are the pixels it could have drawn
+ */
+template <int N, typename Shader>
+static bool fill_samples(sample_planes_t &planes, const raster_triangle_t<N> &tri, const Shader &shader, pixel_rect_t *bounds) {
+    const double area = openrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
+    const float reach = planes.samples > 1 ? openrast::simd::MSAA_REACH : 0.0f;
+    if (area == 0.0 || !openrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], planes.rect(), bounds, reach)) {
+        return false;
+    }
+
+    if (planes.samples == 1) {
+        openrast::simd::fill_triangle_shaded<1>(planes.target(), tri, static_cast<float>(area), *bounds, shader);
+    } else {
+        openrast::simd::fill_triangle_shaded<openrast::simd::MSAA_SAMPLES>(planes.target(), tri, static_cast<float>(area), *bounds, shader);
+    }
+    return true;
+}
+
+/**
+ * @brief fills one flat triangle at depth 0, samples it draws get counted in hits and the planes cleared again
+ */
+static void fill_flat(sample_planes_t &planes, const float *x, const float *y, std::vector<int> &hits) {
     raster_triangle_t<0> tri{};
     for (int k = 0; k < 3; ++k) {
         tri.x[k] = openrast::simd::snap_to_subpixel(x[k]);
@@ -37,35 +81,33 @@ static void fill_flat(buffers_t &buf, const float *x, const float *y, std::vecto
         tri.inv_w[k] = 1.0f;
     }
 
-    const double area = openrast::simd::triangle_area_exact(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2]);
     pixel_rect_t bounds;
-    if (area == 0.0 || !openrast::simd::triangle_pixel_bounds(tri.x[0], tri.y[0], tri.x[1], tri.y[1], tri.x[2], tri.y[2], buf.rect(), &bounds)) return;
-
-    const flat_shader_t shader{_mm256_set1_epi32(-1)};
-    openrast::simd::fill_triangle_shaded(buf.fb, buf.db, tri, static_cast<float>(area), bounds, shader);
+    if (!fill_samples(planes, tri, flat_shader_t{_mm256_set1_epi32(-1)}, &bounds)) return;
 
     // the fill never writes outside bounds, so only that part has to be counted and cleared
-    for (int32_t py = bounds.min_y; py <= bounds.max_y; ++py) {
-        for (int32_t px = bounds.min_x; px <= bounds.max_x; ++px) {
-            const size_t i = static_cast<size_t>(py) * buf.fb->width + static_cast<size_t>(px);
-            hits[i] += buf.fb->buffer[i] != 0;
-            buf.fb->buffer[i] = 0;
-            buf.db->buffer[i] = INFINITY;
+    for (int s = 0; s < planes.samples; ++s) {
+        for (int32_t py = bounds.min_y; py <= bounds.max_y; ++py) {
+            for (int32_t px = bounds.min_x; px <= bounds.max_x; ++px) {
+                const size_t i = planes.index(s, px, py);
+                hits[i] += planes.color[i] != 0;
+                planes.color[i] = 0;
+                planes.depth[i] = INFINITY;
+            }
         }
     }
 }
 
 /**
  * @brief rasterizes a jittered grid of triangles that covers more than the whole framebuffer,
- *        one triangle at a time, and checks that every pixel got hit by exactly one triangle
+ *        one triangle at a time, and checks that every pixel (or msaa sample) got hit by exactly one triangle
  * @param snap rounds every vertex to a multiple of snap pixels (0 = no rounding), with 0.5 lots of
  *        vertices and edges go exactly through pixel centers, which is where the top left rule matters
  */
-static void test_watertight_grid(const char *name, const uint32_t W, const uint32_t H, const float snap, const uint32_t seed) {
+static void test_watertight_grid(const char *name, const uint32_t W, const uint32_t H, const float snap, const uint32_t seed, const int samples = 1) {
     constexpr int CELLS = 9;
     const float CELL = static_cast<float>(std::max(W, H)) / (CELLS - 2);
 
-    buffers_t buf(W, H);
+    sample_planes_t planes(samples, W, H);
     std::mt19937 rng(seed);
     // at most a fifth of a cell keeps every quad convex, so both diagonals split it into 2 triangles that don't overlap
     std::uniform_real_distribution<float> jitter(-0.2f * CELL, 0.2f * CELL);
@@ -88,9 +130,8 @@ static void test_watertight_grid(const char *name, const uint32_t W, const uint3
         }
     }
 
-    std::vector<int> hits(W * H, 0);
+    std::vector<int> hits(planes.color.size(), 0);
     int triangles = 0;
-    buf.clear();
 
     const auto add = [&](const int ja, const int ia, const int jb, const int ib, const int jc, const int ic) {
         float x[3] = {gx[ja][ia], gx[jb][ib], gx[jc][ic]};
@@ -101,7 +142,7 @@ static void test_watertight_grid(const char *name, const uint32_t W, const uint3
             std::swap(y[1], y[2]);
         }
 
-        fill_flat(buf, x, y, hits);
+        fill_flat(planes, x, y, hits);
         ++triangles;
     };
 
@@ -125,24 +166,20 @@ static void test_watertight_grid(const char *name, const uint32_t W, const uint3
         doubles += h > 1;
     }
 
-    CHECK(holes == 0 && doubles == 0, "%s: %d triangles, %d pixels never drawn, %d drawn more than once", name, triangles, holes, doubles);
+    CHECK(holes == 0 && doubles == 0, "%s, %d samples: %d triangles, %d samples never drawn, %d drawn more than once", name, samples, triangles, holes, doubles);
 }
 
 /**
- * @brief many thin triangles around one vertex that sits exactly on a pixel center
- */
-/**
- * @brief thin triangles around one shared vertex, the pixel under it has to be drawn exactly once
+ * @brief thin triangles around one shared vertex, the pixel (or sample) under it has to be drawn exactly once
  * @param radius small fans take the float path, big ones the double path
  */
-static void test_watertight_fan(const char *name, const float cx, const float cy, const float radius) {
+static void test_watertight_fan(const char *name, const float cx, const float cy, const float radius, const int samples = 1) {
     constexpr uint32_t W = 40;
     constexpr uint32_t H = 40;
     constexpr int SLICES = 37;
 
-    buffers_t buf(W, H);
-    buf.clear();
-    std::vector<int> hits(W * H, 0);
+    sample_planes_t planes(samples, W, H);
+    std::vector<int> hits(planes.color.size(), 0);
 
     // the outer corners are snapped once, so neighbouring slices really share them
     float rim_x[SLICES];
@@ -158,21 +195,22 @@ static void test_watertight_fan(const char *name, const float cx, const float cy
         const float x[3] = {cx, rim_x[s], rim_x[n]};
         const float y[3] = {cy, rim_y[s], rim_y[n]};
 
-        fill_flat(buf, x, y, hits);
+        fill_flat(planes, x, y, hits);
     }
 
-    // only pixels well inside the fan count, the rim is a polygon and not a circle
+    // only samples well inside the fan count, the rim is a polygon and not a circle
     int bad = 0;
-    for (uint32_t y = 0; y < H; ++y) {
-        for (uint32_t x = 0; x < W; ++x) {
-            const float dx = x + 0.5f - cx;
-            const float dy = y + 0.5f - cy;
-            if (dx * dx + dy * dy < 0.9f * radius * radius) bad += hits[y * W + x] != 1;
+    for (int s = 0; s < samples; ++s) {
+        for (int32_t y = 0; y < static_cast<int32_t>(H); ++y) {
+            for (int32_t x = 0; x < static_cast<int32_t>(W); ++x) {
+                const float dx = x + 0.5f + planes.sample_x(s) - cx;
+                const float dy = y + 0.5f + planes.sample_y(s) - cy;
+                if (dx * dx + dy * dy < 0.9f * radius * radius) bad += hits[planes.index(s, x, y)] != 1;
+            }
         }
     }
 
-    const int center = hits[static_cast<int>(cy) * W + static_cast<int>(cx)];
-    CHECK(bad == 0, "%s: %d pixels not hit exactly once, the pixel under the shared vertex was hit %d times", name, bad, center);
+    CHECK(bad == 0, "%s, %d samples: %d samples not hit exactly once", name, samples, bad);
 }
 
 /**
@@ -548,9 +586,9 @@ static int compare_threads(const mesh_t &mesh, const char *name, const std::vect
                     const bool same = std::memcmp(expected.fb->buffer, actual.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
                                       std::memcmp(expected.db->buffer, actual.db->buffer, pixels * sizeof(float)) == 0;
                     if (!same && mismatched++ < 5) {
-                        printf("    differs: %s, %ux%u, %u threads, view %d, %s, %s, cull %d\n", name, size[0], size[1], renderer->threads(),
+                        printf("    differs: %s, %ux%u, %u threads, view %d, %s, %s, cull %d, msaa %d\n", name, size[0], size[1], renderer->threads(),
                                static_cast<int>(&view - views), shade_mode_name(settings.shade), texture_filter_name(settings.filter),
-                               settings.cull_backfaces);
+                               settings.cull_backfaces, settings.msaa);
                     }
                 }
             }
@@ -571,6 +609,10 @@ static void test_threads_match_single() {
             settings.cull_backfaces = cull;
             settings_list.push_back(settings);
         }
+        render_settings_t settings;
+        settings.shade = static_cast<shade_mode_t>(shade);
+        settings.msaa = 4;
+        settings_list.push_back(settings);
     }
     int cases = 0;
     const int mismatched = compare_threads(mesh, "soup", settings_list, &cases);
@@ -610,6 +652,11 @@ static void test_threads_match_single_textured() {
             }
         }
     }
+    // msaa with the filter that needs the derivatives
+    render_settings_t msaa;
+    msaa.shade = SHADE_SMOOTH;
+    msaa.msaa = 4;
+    settings_list.push_back(msaa);
     int cases = 0;
     const int mismatched = compare_threads(mesh, "textured soup", settings_list, &cases);
     CHECK(mismatched == 0, "threads: %d of %d textured renders differ from the single threaded one", mismatched, cases);
@@ -669,6 +716,227 @@ static void test_hostile_input() {
     }
 }
 
+
+// ---- msaa ----
+
+/**
+ * @brief msaa shades once per pixel: at the pixel center when the triangle covers it, so a covered center gives the
+ *        same value as without msaa, else at a covered sample, so the value never comes from outside the triangle.
+ *        perspective slivers make that matter: their varyings run off to infinity just past their edges
+ */
+static void test_msaa_shading_point() {
+    // big enough for triangles past OFFSET_EDGES_EXTENT and EXACT_FLOAT_EXTENT, the three ways to get the edge values
+    constexpr uint32_t W = 300;
+    constexpr uint32_t H = 300;
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> small_coord(1.0f, 63.0f);
+    std::uniform_real_distribution<float> big_coord(1.0f, 299.0f);
+    std::uniform_real_distribution<float> thin(-1.5f, 1.5f);
+    std::uniform_real_distribution<float> log_w(-3.0f, 4.0f);
+    std::uniform_real_distribution<float> value(-50.0f, 50.0f);
+
+    sample_planes_t single(1, W, H);
+    sample_planes_t msaa(openrast::simd::MSAA_SAMPLES, W, H);
+    int same = 0;
+    int center_changed = 0;
+    int edge_samples = 0;
+    int outside_range = 0;
+    for (int t = 0; t < 300; ++t) {
+        // every other one a sliver: two corners close together, the third far away
+        raster_triangle_t<1> tri{};
+        float v_min = INFINITY;
+        float v_max = -INFINITY;
+        std::uniform_real_distribution<float> &coord = t % 3 == 0 ? big_coord : small_coord;
+        for (int k = 0; k < 3; ++k) {
+            const bool near_first = t % 2 == 0 && k == 2;
+            tri.x[k] = openrast::simd::snap_to_subpixel(near_first ? tri.x[1] + thin(rng) : coord(rng));
+            tri.y[k] = openrast::simd::snap_to_subpixel(near_first ? tri.y[1] + thin(rng) : coord(rng));
+            tri.z[k] = 0.5f;
+            tri.inv_w[k] = std::exp(-log_w(rng));
+            tri.var[k][0] = value(rng);
+            v_min = std::min(v_min, tri.var[k][0]);
+            v_max = std::max(v_max, tri.var[k][0]);
+        }
+
+        single.color.assign(single.color.size(), 0);
+        single.depth.assign(single.depth.size(), INFINITY);
+        msaa.color.assign(msaa.color.size(), 0);
+        msaa.depth.assign(msaa.depth.size(), INFINITY);
+        pixel_rect_t bounds;
+        if (!fill_samples(msaa, tri, passthrough_shader_t{}, &bounds)) continue;
+        pixel_rect_t single_bounds;
+        fill_samples(single, tri, passthrough_shader_t{}, &single_bounds);
+
+        const float slack = 1e-4f * (v_max - v_min) + 1e-4f;
+        for (int32_t y = bounds.min_y; y <= bounds.max_y; ++y) {
+            for (int32_t x = bounds.min_x; x <= bounds.max_x; ++x) {
+                const bool center = single.depth[single.index(0, x, y)] != INFINITY;
+                for (int s = 0; s < msaa.samples; ++s) {
+                    const size_t i = msaa.index(s, x, y);
+                    if (msaa.depth[i] == INFINITY) continue;
+                    if (center) {
+                        const bool equal = msaa.color[i] == single.color[single.index(0, x, y)];
+                        same += equal;
+                        center_changed += !equal;
+                    } else {
+                        float got;
+                        std::memcpy(&got, &msaa.color[i], sizeof(got));
+                        ++edge_samples;
+                        outside_range += !(got >= v_min - slack && got <= v_max + slack);
+                    }
+                }
+            }
+        }
+    }
+
+    CHECK(same > 10000 && center_changed == 0, "msaa shading: %d samples of covered pixel centers differ from one sample per pixel (%d match)", center_changed, same);
+    CHECK(edge_samples > 1000 && outside_range == 0, "msaa shading: %d of %d samples of uncovered pixel centers got a value from outside the triangle",
+          outside_range, edge_samples);
+}
+
+/**
+ * @brief a quad in normals mode has one color, so with msaa every pixel has to be exactly k / 4 of it and
+ *        (4 - k) / 4 of the background, rounded to nearest per channel, and a depth when k > 0
+ */
+static void test_msaa_resolve() {
+    constexpr uint32_t W = 160;
+    constexpr uint32_t H = 120;
+    mesh_t quad;
+    quad.positions = {{-1.0f, -1.0f, 0.0f}, {1.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 0.0f}, {-1.0f, 1.0f, 0.0f}};
+    quad.normals = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+    quad.colors = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};
+    quad.indexes = {0, 1, 2, 0, 2, 3};
+    quad.face_normals = {{0, 0, 1}, {0, 0, 1}};
+    quad.face_colors = {{1, 1, 1}, {1, 1, 1}};
+
+    camera_t camera;
+    camera.yaw = 0.3f; // slanted edges, so every coverage from 1 to 3 samples shows up
+    camera.pitch = 0.2f;
+    const mat4f_t model = mat4f_identity();
+    const color_t background = 0xFF102030u;
+
+    for (const unsigned threads : {1u, 4u}) {
+        renderer_t renderer(threads);
+        buffers_t single(W, H);
+        buffers_t msaa(W, H);
+        render_settings_t settings;
+        settings.shade = SHADE_NORMALS;
+        renderer.render_mesh(single.fb, single.db, &quad, &model, &camera, &settings, &background);
+        settings.msaa = 4;
+        renderer.render_mesh(msaa.fb, msaa.db, &quad, &model, &camera, &settings, &background);
+
+        const uint32_t color = single.fb->buffer[(H / 2) * W + W / 2];
+        int coverage[5] = {};
+        int bad = 0;
+        for (size_t p = 0; p < static_cast<size_t>(W) * H; ++p) {
+            int found = -1;
+            for (int k = 0; k <= 4 && found < 0; ++k) {
+                uint32_t expected = 0;
+                for (int shift = 0; shift < 32; shift += 8) {
+                    const uint32_t c = color >> shift & 0xFF;
+                    const uint32_t b = background >> shift & 0xFF;
+                    expected |= (k * c + (4 - k) * b + 2) / 4 << shift;
+                }
+                if (msaa.fb->buffer[p] == expected) found = k;
+            }
+            if (found < 0 || (found > 0) != (msaa.db->buffer[p] != INFINITY)) {
+                ++bad;
+                continue;
+            }
+            ++coverage[found];
+        }
+
+        CHECK(color != background && bad == 0, "msaa resolve, %u threads: %d pixels are no k / 4 mix of %08x and %08x or have the wrong depth",
+              threads, bad, color, background);
+        CHECK(coverage[1] > 20 && coverage[2] > 20 && coverage[3] > 20 && coverage[4] > 1000,
+              "msaa resolve, %u threads: pixels with 0..4 samples covered: %d %d %d %d %d", threads, coverage[0], coverage[1], coverage[2],
+              coverage[3], coverage[4]);
+    }
+}
+
+/**
+ * @brief triangles [first, last) of mesh as a mesh of their own, it keeps all the vertices
+ */
+static mesh_t mesh_slice(const mesh_t &mesh, const size_t first, const size_t last) {
+    mesh_t out = mesh;
+    out.indexes.assign(mesh.indexes.begin() + 3 * first, mesh.indexes.begin() + 3 * last);
+    out.face_normals.assign(mesh.face_normals.begin() + first, mesh.face_normals.begin() + last);
+    out.face_colors.assign(mesh.face_colors.begin() + first, mesh.face_colors.begin() + last);
+    if (!mesh.triangle_textures.empty()) out.triangle_textures.assign(mesh.triangle_textures.begin() + first, mesh.triangle_textures.begin() + last);
+    return out;
+}
+
+/**
+ * @brief msaa keeps its samples from call to call: a mesh drawn in two calls has to give the same picture as drawn in one,
+ *        and when fb got drawn some other way in between the samples have to start over from fb
+ */
+static void test_msaa_several_calls() {
+    const mesh_t soup = build_mesh_from_text(soup_obj_text(9), "msaa soup");
+    const size_t half = soup.triangle_count() / 2;
+    const mesh_t first = mesh_slice(soup, 0, half);
+    const mesh_t second = mesh_slice(soup, half, soup.triangle_count());
+
+    constexpr uint32_t W = 301;
+    constexpr uint32_t H = 203;
+    const size_t pixels = static_cast<size_t>(W) * H;
+    const mat4f_t model = mat4f_identity();
+    const color_t background = 0xFF203040u;
+    camera_t camera;
+    camera.distance = 3.5f;
+
+    const auto same = [&](const buffers_t &a, const buffers_t &b) {
+        return std::memcmp(a.fb->buffer, b.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
+               std::memcmp(a.db->buffer, b.db->buffer, pixels * sizeof(float)) == 0;
+    };
+
+    for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {
+        render_settings_t msaa;
+        msaa.shade = shade;
+        msaa.msaa = 4;
+        render_settings_t plain = msaa;
+        plain.msaa = 1;
+
+        for (const unsigned threads : {1u, 3u}) {
+            renderer_t renderer(threads);
+
+            buffers_t whole(W, H);
+            renderer.render_mesh(whole.fb, whole.db, &soup, &model, &camera, &msaa, &background);
+
+            buffers_t parts(W, H);
+            renderer.render_mesh(parts.fb, parts.db, &first, &model, &camera, &msaa, &background);
+            renderer.render_mesh(parts.fb, parts.db, &second, &model, &camera, &msaa, nullptr);
+            CHECK(same(whole, parts), "msaa calls, %s, %u threads: two calls draw something else than one", shade_mode_name(shade), threads);
+
+            // the samples hold the whole soup now. the first half without msaa, then the second with: it has to start
+            // from what fb shows, like a renderer that never had samples
+            buffers_t stale(W, H);
+            renderer.render_mesh(stale.fb, stale.db, &soup, &model, &camera, &msaa, &background);
+            renderer.render_mesh(stale.fb, stale.db, &first, &model, &camera, &plain, &background);
+            renderer.render_mesh(stale.fb, stale.db, &second, &model, &camera, &msaa, nullptr);
+
+            renderer_t fresh(threads);
+            buffers_t expected(W, H);
+            fresh.render_mesh(expected.fb, expected.db, &first, &model, &camera, &plain, &background);
+            fresh.render_mesh(expected.fb, expected.db, &second, &model, &camera, &msaa, nullptr);
+            CHECK(same(stale, expected), "msaa calls, %s, %u threads: samples left from before a call without msaa got used", shade_mode_name(shade), threads);
+
+            // the same when the samples belong to other buffers
+            buffers_t other(W, H);
+            renderer.render_mesh(other.fb, other.db, &soup, &model, &camera, &msaa, &background);
+            buffers_t switched(W, H);
+            std::memcpy(switched.fb->buffer, expected.fb->buffer, pixels * sizeof(uint32_t));
+            std::memcpy(switched.db->buffer, expected.db->buffer, pixels * sizeof(float));
+            fresh.render_mesh(expected.fb, expected.db, &second, &model, &camera, &msaa, nullptr);
+            renderer.render_mesh(switched.fb, switched.db, &second, &model, &camera, &msaa, nullptr);
+            CHECK(same(switched, expected), "msaa calls, %s, %u threads: samples of other buffers got used", shade_mode_name(shade), threads);
+
+            int differ = 0;
+            for (size_t p = 0; p < pixels; ++p) differ += whole.fb->buffer[p] != stale.fb->buffer[p];
+            CHECK(differ > 100, "msaa calls: starting the samples over should lose the smooth edges of the first half, only %d pixels differ", differ);
+        }
+    }
+}
+
 int main() {
     printf("openrast tests\n");
 
@@ -688,6 +956,21 @@ int main() {
     // spokes this long have products far past 2^24 subpixel units, a float only rasterizer gets the center wrong
     test_watertight_fan("huge fan around a pixel center", 20.5f, 19.5f, 1000.0f);
     test_watertight_fan("huge fan around a pixel corner", 20.0f, 19.0f, 1000.0f);
+    // the same for every msaa sample
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        test_watertight_grid("small grid, random", 61, 47, 0.0f, 600 + seed, 4);
+        test_watertight_grid("small grid, half pixel corners", 61, 47, 0.5f, 700 + seed, 4);
+        test_watertight_grid("small grid, sample grid corners", 61, 47, 0.125f, 800 + seed, 4);
+    }
+    test_watertight_grid("big grid, random", 1400, 900, 0.0f, 901, 4);
+    test_watertight_grid("huge grid, random", 2000, 1500, 0.0f, 902, 4);
+    test_watertight_fan("small fan around a pixel center", 20.5f, 19.5f, 30.0f, 4);
+    test_watertight_fan("small fan around a sample", 20.5f - 0.125f, 19.5f - 0.375f, 30.0f, 4);
+    test_watertight_fan("huge fan around a pixel center", 20.5f, 19.5f, 1000.0f, 4);
+    test_watertight_fan("huge fan around a sample", 20.5f + 0.375f, 19.5f - 0.125f, 1000.0f, 4);
+    test_msaa_shading_point();
+    test_msaa_resolve();
+    test_msaa_several_calls();
     test_perspective_interpolation();
     test_mesh_cube_mixed_winding();
     test_mesh_cube_inside_out();

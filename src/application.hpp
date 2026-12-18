@@ -232,10 +232,12 @@ inline void run_benchmark(application_t *state) {
 
     log_bench(ANSI_BOLD "%u" ANSI_RESET " frames" ANSI_GRAY " (+%u warmup) · " ANSI_RESET
               ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " shading · culling " ANSI_RESET "%s"
+              ANSI_GRAY " · msaa " ANSI_RESET "%s"
               ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%u" ANSI_RESET ANSI_GRAY " threads · " ANSI_RESET
               ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
               frames, warmup_frames, state->width, state->height,
               shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
+              state->settings.msaa == 4 ? "4x" : "off",
               state->renderer ? state->renderer->threads() : 1u, frame_triangle_count(state));
 
     for (uint32_t i = 0; i < warmup_frames; ++i) rasterize_frame(state);

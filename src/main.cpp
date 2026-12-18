@@ -38,6 +38,7 @@ void print_usage() {
         "  -shade <mode>      flat, smooth or normals (default smooth)\n"
         "  -filter <mode>     texture filter: nearest, bilinear or trilinear (default trilinear)\n"
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
+        "  -msaa <1|4>        samples per pixel, 4 smooths the edges (default 1)\n"
         "  -threads <n>       render threads, 0 = one per cpu core (default 0)\n"
         "  -bench <frames>    render frames during one camera turn and print frame times\n"
         "  -yaw <degrees>     turn the camera around the model (default 34.4)\n"
@@ -51,7 +52,7 @@ void print_usage() {
         "  scroll     zoom                  space       start / stop spinning\n"
         "  1 2 3      flat / smooth / normals          m   next shading mode\n"
         "  c          back face culling                r   reset camera\n"
-        "  t          next texture filter\n"
+        "  t          next texture filter              a   msaa (smooth edges) on / off\n"
         "  q, esc     quit\n"
         "\n",
         WIDTH, HEIGHT);
@@ -157,6 +158,15 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
                 return false;
             }
             ++i;
+        } else if (is("-msaa")) {
+            unsigned long samples = 0;
+            if (!need_value("1 or 4")) return false;
+            if (!parse_uint(value, 1, 4, &samples) || (samples != 1 && samples != 4)) {
+                log_error(ANSI_BOLD "-msaa" ANSI_RESET " needs " ANSI_BOLD "1" ANSI_RESET " or " ANSI_BOLD "4" ANSI_RESET " samples per pixel, got " ANSI_BOLD "%s" ANSI_RESET, value);
+                return false;
+            }
+            state->settings.msaa = static_cast<uint8_t>(samples);
+            ++i;
         } else if (is("-threads")) {
             unsigned long threads = 0;
             if (!need_value("a thread count")) return false;
@@ -234,10 +244,11 @@ int run(application_t *state, const int argc, char **argv) {
 
     if (state->has_model) {
         state->renderer = std::make_unique<renderer_t>(state->threads);
-        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s",
+        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s" ANSI_GRAY " · msaa " ANSI_RESET "%s",
                  shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
                  state->mesh.textured() ? ANSI_GRAY " · texture filter " ANSI_RESET : "",
-                 state->mesh.textured() ? texture_filter_name(state->settings.filter) : "");
+                 state->mesh.textured() ? texture_filter_name(state->settings.filter) : "",
+                 state->settings.msaa == 4 ? "4x" : "off");
         log_info("threads       " ANSI_BOLD "%u" ANSI_RESET "%s", state->renderer->threads(),
                  state->renderer->threads() > 1 ? ANSI_GRAY " · screen split into 32 or 64 px tiles" ANSI_RESET : "");
     }

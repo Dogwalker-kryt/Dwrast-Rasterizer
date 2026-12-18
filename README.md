@@ -18,6 +18,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 
 - Edge-function rasterization, 8 pixels at a time with AVX2/FMA
 - **Watertight**: vertices are snapped to 1/16 pixel and edge functions are computed exactly (float for triangles up to 255 px, double above), together with the top-left fill rule. Triangles sharing an edge or vertex never leave a gap or draw a pixel twice.
+- **4× MSAA** (`-msaa 4`): coverage and depth for 4 samples per pixel, each as exact and watertight as a pixel center without it, shaded once per pixel. Tiles nothing is drawn into cost nothing extra; a frame takes about 1.4 to 1.7 times as long.
 - Perspective-correct interpolation of normals, vertex colors and texture coordinates, depth buffer with NDC depth
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
@@ -26,9 +27,9 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
-- Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling and texture filtering live
+- Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling, texture filtering and MSAA live
 - Headless benchmark mode and PPM (P6) output
-- Unit tests for watertightness, interpolation, mesh building, clipping, multithreaded determinism, image decoding, texture sampling and materials
+- Unit tests for watertightness (per pixel and per MSAA sample), interpolation, mesh building, clipping, multithreaded determinism, MSAA, image decoding, texture sampling and materials
 
 ## Gallery
 
@@ -39,6 +40,10 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 **Texture filtering** on a checkerboard that reaches into the distance (`-filter nearest|bilinear|trilinear`), OpenRast's own pixels without scaling. Far away many texels fall into one pixel: nearest and bilinear pick a few of them and the checkers turn into moiré, trilinear reads a smaller mip level where they are already averaged.
 
 <p align="center"><img src="docs/media/filtering.png" alt="A checkerboard plane with nearest, bilinear and trilinear filtering; the first two show moiré in the distance, trilinear fades to an even gray"></p>
+
+**Anti-aliasing** (`-msaa 4`): where the tubes of the knot cross, every pixel scaled up three times. Without MSAA a pixel takes the color of whatever covers its center; with it, of 4 samples at the corners of a rotated square, so edges get in-between shades.
+
+<p align="center"><img src="docs/media/msaa.png" alt="A close-up of crossing tubes of the knot, on the left with stair-stepped edges, on the right with smooth edges from 4x MSAA"></p>
 
 `make media` renders all of these with `build/openrast` (`scripts/make_readme_media.sh` and `scripts/make_bench_chart.py`).
 
@@ -119,7 +124,7 @@ Open the interactive viewer for a model (`make gtk` does the same with a generat
 
 <p align="center"><img src="docs/media/viewer.gif" alt="The GTK window with a 102,400 triangle knot: it turns, switches to normals shading and back, is dragged around and zoomed in"></p>
 
-The model spins until you drag it. The window title shows the shading mode, the texture filter (for textured models), culling, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
+The model spins until you drag it. The window title shows the shading mode, the texture filter (for textured models), culling, MSAA, FPS, the rasterizer's own time per frame and the triangle count. Close the window, press `q` or press Ctrl+C in the terminal to quit; a summary is printed on exit.
 
 | Input | Action |
 | --- | --- |
@@ -131,6 +136,7 @@ The model spins until you drag it. The window title shows the shading mode, the 
 | `m` | Next shading mode |
 | `c` | Toggle back-face culling |
 | `t` | Next texture filter (nearest, bilinear, trilinear) |
+| `a` | Toggle 4× MSAA (smooth edges) |
 | `r` | Reset the camera |
 | `q`, `Esc` | Quit |
 
@@ -161,6 +167,7 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-shade <mode>` | — | `flat`, `smooth` or `normals` (default `smooth`). |
 | `-filter <mode>` | — | Texture filter: `nearest`, `bilinear` or `trilinear` (default `trilinear`). |
 | `-cull` | — | Skip triangles facing away. Faster, but only correct for closed models. |
+| `-msaa <samples>` | — | `1` or `4` samples per pixel; 4 smooths the edges (default 1). |
 | `-threads <n>` | — | Render threads, 0 = one per CPU core (default 0). |
 | `-bench <frames>` | — | Render the given number of frames headlessly while the camera turns once, then print frame-time statistics. |
 | `-yaw <degrees>` | — | Turn the camera around the model (default 34.4). |
@@ -185,6 +192,8 @@ Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 th
 | textured torus, 4.1k triangles, trilinear | 1920 × 1080 | 7.3 ms | 1.3 ms |
 
 Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
+
+With `-msaa 4` a frame takes about 1.4 to 1.7 times as long (measured at 1280 × 720 on 4 cores of a cloud VM, the three models above): every sample is depth tested and stored, but shaded only once per pixel, tiles nothing is drawn into never touch their samples, and blocks of 8 × 8 pixels that lie entirely inside or outside a triangle skip the per-sample edge tests.
 
 ### Compared with Mesa llvmpipe
 
@@ -221,13 +230,13 @@ make test
 
 GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs the tests on every push, again under AddressSanitizer and UBSan without GTK, fuzzes both targets for a minute, builds the API reference and checks that OpenRast draws the same images as Mesa's llvmpipe (see [Compared with llvmpipe](#compared-with-mesa-llvmpipe)).
 
-The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread.
+The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), and every MSAA sample too, that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread, with and without MSAA. For MSAA they also check that a pixel whose center is covered gets exactly the color it gets without MSAA, that a pixel with only its outer samples covered never takes its color from outside the triangle, that the resolve mixes exactly k / 4 of a color, and that a mesh drawn in two calls gives the same image as drawn in one.
 
 For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`).
 
 ### Fuzzing
 
-Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling, from near and far. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
+Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling and MSAA, from near and far. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
 
 ```sh
 make fuzz FUZZER=model FUZZ_TIME=600

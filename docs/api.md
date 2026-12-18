@@ -56,7 +56,8 @@ bool render_to_ppm(const char *obj_path, const char *ppm_path) {
     openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
     openrast::DB *db = openrast::create_DB(1920, 1080);
     renderer_t renderer(0);           // one thread per physical core
-    const render_settings_t settings; // smooth shading, trilinear filtering, no culling
+    render_settings_t settings;       // smooth shading, trilinear filtering, no culling
+    settings.msaa = 4;                // smooth edges
     const color_t background = BLACK;
     renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
 
@@ -69,6 +70,10 @@ bool render_to_ppm(const char *obj_path, const char *ppm_path) {
 
 Link it with the sources listed in `OPENRAST_CORE_SOURCES` in `CMakeLists.txt` and compile with AVX2 and FMA
 (`-mavx2 -mfma`).
+
+Several meshes go into one image with several `render_mesh()` calls: the first with a clear color, the others with
+`nullptr`. With MSAA the renderer keeps its samples between those calls, so the edges between the meshes are smooth too;
+draw into `fb` yourself only after the last call, because the renderer can't see such changes.
 
 ## Conventions
 

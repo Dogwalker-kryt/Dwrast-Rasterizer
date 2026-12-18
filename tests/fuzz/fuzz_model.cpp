@@ -65,6 +65,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     settings.shade = static_cast<shade_mode_t>(flags % SHADE_MODE_COUNT);
     settings.cull_backfaces = (flags & 16) != 0;
     settings.filter = static_cast<texture_filter_t>((flags >> 2) % FILTER_COUNT);
+    settings.msaa = ((flags >> 1) ^ (flags >> 5)) & 1 ? 4 : 1;
     const color_t clear = 0xFF000000u;
     renderer.render_mesh(fb, db, &mesh, &matrix, &camera, &settings, &clear);
     return 0;

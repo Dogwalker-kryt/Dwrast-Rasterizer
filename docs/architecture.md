@@ -22,16 +22,19 @@ flowchart TD
         setup["frame setup<br/>MVP, normal matrix, light"] --> vtx["vertex stage<br/>transform_vertices()"]
         vtx --> walk["triangle walk<br/>walk_triangles(): reject, clip_triangle()"]
         walk -->|1 thread| direct["direct_sink_t: draw right away"]
-        walk -->|n threads| bin["bin_sink_t: sort into 32 / 64 px tiles"]
+        walk -->|n threads or msaa| bin["bin_sink_t: sort into 32 / 64 px tiles"]
         bin --> tiles["draw_tile(): heaviest tiles first"]
         direct --> fill["shade_and_fill(): facing, culling, bounds"]
         tiles --> fill
         fill --> raster["fill_triangle_shaded()<br/>rasterizer/simd/triangle_shaded_avx2.hpp"]
         raster --> shade["shaders<br/>render/shading.hpp, texture_sample.hpp"]
+        shade -.->|msaa| samples[("4 color + depth samples per pixel<br/>msaa_buffers_t")]
+        samples -.-> resolve["resolve_samples(): average color, closest depth"]
     end
 
     fit --> setup
     shade --> fb[("FB2 framebuffer + DB depth buffer<br/>rasterizer/Framebuffer/Framebuffer.hpp")]
+    resolve -.-> fb
     fb --> ppm["-ppm: write_ppm_FB2()"]
     fb --> gtk["-gtk: cairo draws the buffer<br/>gtkui/ui.cpp"]
     fb --> bench["-bench: run_benchmark()<br/>application.hpp"]
@@ -159,7 +162,8 @@ lighting: an open model seen from inside is lit on the side you see. It is a mul
 the facing is random from one triangle to the next and a branch would mispredict.
 
 `triangle_pixel_bounds()` then finds the pixels whose centers can be inside the triangle, clamped to the screen or the
-tile. Tiny triangles often cover no pixel center at all and end here.
+tile. Tiny triangles often cover no pixel center at all and end here. With MSAA it looks for pixels with any sample
+inside, which reach up to 6/16 pixel further.
 
 ### Rasterizing
 
@@ -194,6 +198,43 @@ pay for them.
 **Independent of the rectangle.** What a pixel gets never depends on the bounds the triangle was clamped to. That is
 why drawing tile by tile gives the same image as drawing the whole screen at once.
 
+### Anti-aliasing (MSAA)
+
+Without anti-aliasing a pixel is either covered or not, depending only on its center, and edges become stairs. With
+`render_settings_t::msaa = 4` (`-msaa 4`) the rasterizer instantiates its pixel loop for 4 samples per pixel
+(`fill_triangle_shaded<MSAA_SAMPLES>()`), and each sample has its own coverage, depth and color; the pixel gets their
+average.
+
+**Sample positions.** `MSAA_SAMPLE_X` / `MSAA_SAMPLE_Y` are the usual rotated grid, (−2, −6), (6, −2), (−6, 2), (2, 6)
+in 1/16 pixel from the center: four different rows and columns, so near-horizontal and near-vertical edges both get
+four steps. They are on the same 1/16 grid as the snapped corners, so a sample's edge values are multiples of 1/256
+just like a pixel center's and are computed exactly the same way. The top-left rule therefore works for every sample
+on its own: **watertight per sample**. The float path stays exact because samples reach at most 6/16 pixel past the
+center (see the comment on `EXACT_FLOAT_EXTENT`).
+
+**Cheaper edge values.** Up to `OFFSET_EDGES_EXTENT` (160 px) every edge value fits a float exactly, so
+`center_offset_edges_t` evaluates the edges once at the pixel center and adds the exact change to each sample; bigger
+triangles evaluate each sample on its own (`per_sample_edges_t`). And for triangles from 16 px, `classify_block()` first
+tests the corners of the rectangle around all samples of an 8 × 8 block, exactly in double: a block entirely outside
+is skipped, a block entirely inside needs no per-sample edge values at all. Depth is interpolated at the pixel center
+plus a constant per sample, so a sample's depth doesn't depend on which of these ways was taken.
+
+**Shaded once per pixel.** Like MSAA on a GPU, the shader runs once for the 8 pixels and its color is stored in every
+sample that passed the depth test. It runs at the pixel center when the triangle covers it, so the inside of a triangle
+looks exactly like without MSAA, otherwise at the first sample that passed. A GPU would extrapolate to the center
+there; for a thin triangle seen at a steep angle, perspective division makes such extrapolated values run off far
+outside the triangle's range.
+
+**Sample planes.** The samples live in `msaa_buffers_t`: 4 color and 4 depth planes indexed like the framebuffer
+(32 bytes per pixel), kept by the renderer from call to call. MSAA always draws tile by tile, also with one thread,
+because the planes are managed per tile (`tile_samples_t`): a clear only marks every tile as cleared, and switching
+from another framebuffer or from drawing without MSAA marks them as copies of fb and db. A tile's planes are written
+only when the first triangle reaches it, and only then is it resolved: `resolve_samples()` averages the 4 colors per
+channel (rounded to nearest) into fb and writes the closest sample depth into db. Tiles nothing is drawn into never
+touch their samples, and a tile's samples stay in the cache from the first triangle to the resolve. Because the
+samples are kept, a later call without a clear color draws on top of them, so the edges between meshes drawn in
+separate calls are anti-aliased too.
+
 ### Shading
 
 A *policy* in `renderer.cpp` (`flat_policy_t`, `smooth_policy_t`, `textured_flat_policy_t`, `textured_smooth_policy_t`,
@@ -223,7 +264,8 @@ workers spin for about 50 to 100 µs before they sleep, because a frame starts s
 waking a sleeping thread costs tens of microseconds. `parallel_for()` hands out items through an atomic counter, so
 items may take very different time. With `-threads 0` there is one thread per physical core.
 
-With one thread, `direct_sink_t` draws every triangle as soon as the walk reaches it. With more:
+With one thread and without MSAA, `direct_sink_t` draws every triangle as soon as the walk reaches it. With more
+threads, or with MSAA:
 
 1. **Vertex stage** in blocks of 4096 vertices on all threads.
 2. **Binning**: the triangles are split into consecutive ranges, at least 1024 triangles and at most 4 per thread.
@@ -233,7 +275,8 @@ With one thread, `direct_sink_t` draws every triangle as soon as the walk reache
 3. **Sorting**: the tiles are ordered by how many triangles they got, heaviest first, so no thread starts a big tile
    when the others are about to run out of work.
 4. **Drawing**: each thread takes the next tile, clears it (each thread clears its own memory, which is faster than
-   clearing the whole buffer first) and draws its triangles range by range, which is mesh order.
+   clearing the whole buffer first) and draws its triangles range by range, which is mesh order. With MSAA it then
+   resolves the tile.
 
 Every pixel sees the same triangles in the same order as with one thread, and pixels don't depend on the tile
 bounds, so the image is bit-for-bit the same with any number of threads. The tests check that for color and depth.

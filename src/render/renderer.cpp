@@ -138,6 +138,9 @@ __always_inline vec3f_t mat3f_mul_vec3f(const mat3f_t &mat, const vec3f_t v) {
 struct frame_t {
     openrast::FB2 *fb;
     openrast::DB *db;
+    openrast::simd::sample_target_t target; // where triangles get drawn: fb and db, or the msaa samples
+    int samples;                            // per pixel, 1 or openrast::simd::MSAA_SAMPLES
+    float sample_reach;                     // 0, or openrast::simd::MSAA_REACH with msaa
     const mesh_t *mesh;
     const render_scratch_t *scratch;
     mat4f_t mvp;
@@ -413,7 +416,7 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
     if (back && frame.cull_backfaces) return;
 
     pixel_rect_t bounds;
-    if (!openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, &bounds)) return;
+    if (!openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, &bounds, frame.sample_reach)) return;
 
     // seen from behind: light the side that faces the camera. a multiply instead of a branch,
     // facing is random per triangle and a branch would mispredict half the time
@@ -428,7 +431,12 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
     }
 
     // the exact area is a multiple of 1/256, rounding it to float keeps it away from 0
-    openrast::simd::fill_triangle_shaded(frame.fb, frame.db, tri, static_cast<float>(area), bounds, policy.shader(frame, triangle, facing));
+    if (frame.samples == 1) {
+        openrast::simd::fill_triangle_shaded<1>(frame.target, tri, static_cast<float>(area), bounds, policy.shader(frame, triangle, facing));
+    } else {
+        openrast::simd::fill_triangle_shaded<openrast::simd::MSAA_SAMPLES>(frame.target, tri, static_cast<float>(area), bounds,
+                                                                           policy.shader(frame, triangle, facing));
+    }
 }
 
 /**
@@ -440,7 +448,7 @@ __always_inline bool visible_bounds(const frame_t &frame, const vec4f_t s0, cons
     const double area = openrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
     if (!(std::fabs(area) > 0.0)) return false;
     if (area > 0.0 && frame.cull_backfaces) return false;
-    return openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, bounds);
+    return openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, bounds, frame.sample_reach);
 }
 
 /**
@@ -528,7 +536,7 @@ void walk_triangles(const frame_t &frame, const Policy &policy, const size_t fir
 }
 
 /**
- * @brief draws every triangle right away, the single threaded path
+ * @brief draws every triangle right away, the single threaded path without msaa
  */
 template <typename Policy>
 struct direct_sink_t {
@@ -675,14 +683,140 @@ void clear_rect(const frame_t &frame, const pixel_rect_t &rect, const color_t co
     }
 }
 
+// ---- msaa: the triangles go into one color and depth plane per sample, fb and db get resolved from them ----
+
+/**
+ * @brief what the msaa samples of a tile hold. clearing and loading only set this, the planes get written when the
+ *        first triangle reaches the tile, so tiles nothing gets drawn into cost no sample memory traffic at all
+ */
+enum tile_samples_t : uint8_t {
+    TILE_CLEARED, // every sample has the clear color of msaa_buffers_t and infinity, not written yet
+    TILE_MIRROR,  // every sample has the pixel of fb and db, not written yet
+    TILE_DRAWN,   // the planes hold the samples
+};
+
+/**
+ * @brief the msaa sample planes, kept from call to call so several meshes can be drawn into the same samples
+ */
+struct msaa_buffers_t {
+    std::unique_ptr<uint32_t[]> color;
+    std::unique_ptr<float[]> depth;
+    size_t capacity = 0; // pixels per plane there is room for
+    std::vector<uint8_t> tiles; // tile_samples_t of every tile
+    color_t clear_color = 0;
+    // whose picture the samples hold, fb is null when they hold none
+    const openrast::FB2 *fb = nullptr;
+    const openrast::DB *db = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+
+    bool hold(const openrast::FB2 *f, const openrast::DB *d) const {
+        return fb && fb == f && db == d && width == f->width && height == f->height;
+    }
+};
+
+/**
+ * @brief writes the samples of a tile that are only marked as cleared or as a copy of fb and db
+ */
+void materialize_samples(const frame_t &frame, const pixel_rect_t &rect, const tile_samples_t state, const color_t clear_color) {
+    const openrast::simd::sample_target_t &t = frame.target;
+    const size_t count = static_cast<size_t>(rect.max_x - rect.min_x + 1);
+    for (int32_t y = rect.min_y; y <= rect.max_y; ++y) {
+        const size_t row = static_cast<size_t>(y) * t.stride + static_cast<size_t>(rect.min_x);
+        for (int s = 0; s < frame.samples; ++s) {
+            uint32_t *color = t.color + static_cast<size_t>(s) * t.plane + row;
+            float *depth = t.depth + static_cast<size_t>(s) * t.plane + row;
+            if (state == TILE_CLEARED) {
+                std::fill_n(color, count, clear_color);
+                std::fill_n(depth, count, INFINITY);
+            } else {
+                std::memcpy(color, frame.fb->buffer + row, count * sizeof(uint32_t));
+                std::memcpy(depth, frame.db->buffer + row, count * sizeof(float));
+            }
+        }
+    }
+}
+
+/**
+ * @brief fb gets the average of the 4 sample colors (every channel rounded to nearest), db the closest sample depth
+ * @note 4 equal samples resolve to exactly that color and depth, so a pixel no triangle reached keeps its value
+ */
+void resolve_samples(const frame_t &frame, const pixel_rect_t &rect) {
+    static_assert(openrast::simd::MSAA_SAMPLES == 4, "the resolve averages 4 samples");
+    const openrast::simd::sample_target_t &t = frame.target;
+    const uint32_t *c0 = t.color;
+    const uint32_t *c1 = t.color + t.plane;
+    const uint32_t *c2 = t.color + 2 * t.plane;
+    const uint32_t *c3 = t.color + 3 * t.plane;
+    const float *d0 = t.depth;
+    const float *d1 = t.depth + t.plane;
+    const float *d2 = t.depth + 2 * t.plane;
+    const float *d3 = t.depth + 3 * t.plane;
+
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i two = _mm256_set1_epi16(2);
+    const auto load = [](const uint32_t *p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); };
+
+    for (int32_t y = rect.min_y; y <= rect.max_y; ++y) {
+        const size_t row = static_cast<size_t>(y) * t.stride;
+        size_t i = row + static_cast<size_t>(rect.min_x);
+        const size_t end = row + static_cast<size_t>(rect.max_x) + 1;
+
+        for (; i + 8 <= end; i += 8) {
+            const __m256i a = load(c0 + i);
+            const __m256i b = load(c1 + i);
+            const __m256i c = load(c2 + i);
+            const __m256i d = load(c3 + i);
+            // every channel to 16 bits, unpack and pack work on the same 128 bit halves, so the pixels stay in order
+            __m256i low = _mm256_add_epi16(_mm256_add_epi16(_mm256_unpacklo_epi8(a, zero), _mm256_unpacklo_epi8(b, zero)),
+                                           _mm256_add_epi16(_mm256_unpacklo_epi8(c, zero), _mm256_unpacklo_epi8(d, zero)));
+            __m256i high = _mm256_add_epi16(_mm256_add_epi16(_mm256_unpackhi_epi8(a, zero), _mm256_unpackhi_epi8(b, zero)),
+                                            _mm256_add_epi16(_mm256_unpackhi_epi8(c, zero), _mm256_unpackhi_epi8(d, zero)));
+            low = _mm256_srli_epi16(_mm256_add_epi16(low, two), 2);
+            high = _mm256_srli_epi16(_mm256_add_epi16(high, two), 2);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(frame.fb->buffer + i), _mm256_packus_epi16(low, high));
+
+            const __m256 depth = _mm256_min_ps(_mm256_min_ps(_mm256_loadu_ps(d0 + i), _mm256_loadu_ps(d1 + i)),
+                                               _mm256_min_ps(_mm256_loadu_ps(d2 + i), _mm256_loadu_ps(d3 + i)));
+            _mm256_storeu_ps(frame.db->buffer + i, depth);
+        }
+
+        for (; i < end; ++i) {
+            uint32_t color = 0;
+            for (int shift = 0; shift < 32; shift += 8) {
+                const uint32_t sum = (c0[i] >> shift & 0xFF) + (c1[i] >> shift & 0xFF) + (c2[i] >> shift & 0xFF) + (c3[i] >> shift & 0xFF);
+                color |= (sum + 2) / 4 << shift;
+            }
+            frame.fb->buffer[i] = color;
+            frame.db->buffer[i] = std::min(std::min(d0[i], d1[i]), std::min(d2[i], d3[i]));
+        }
+    }
+}
+
 /**
  * @brief draws everything binned into one tile, chunk by chunk, so the order is the same as single threaded
+ * @param msaa the sample planes when frame.samples > 1, else null
  */
 template <typename Policy>
 void draw_tile(const frame_t &frame, const Policy &policy, const std::vector<bin_chunk_t> &chunks, const size_t chunk_count,
-               const tile_grid_t &grid, const size_t tile, const color_t *clear_color) {
+               const tile_grid_t &grid, const size_t tile, const color_t *clear_color, msaa_buffers_t *msaa) {
     const pixel_rect_t rect = grid.tile_rect(tile);
-    if (clear_color) clear_rect(frame, rect, *clear_color);
+
+    bool empty = true;
+    for (size_t c = 0; c < chunk_count && empty; ++c) empty = chunks[c].tiles[tile].empty();
+
+    if (msaa) {
+        if (empty) {
+            // the samples stay as they are marked, fb only has to show the clear
+            if (clear_color) clear_rect(frame, rect, *clear_color);
+            return;
+        }
+        uint8_t &state = msaa->tiles[tile];
+        if (state != TILE_DRAWN) materialize_samples(frame, rect, static_cast<tile_samples_t>(state), msaa->clear_color);
+        state = TILE_DRAWN;
+    } else if (clear_color) {
+        clear_rect(frame, rect, *clear_color);
+    }
 
     const uint32_t *indexes = frame.mesh->indexes.data();
     const vec4f_t *screen = frame.scratch->screen.data();
@@ -698,6 +832,8 @@ void draw_tile(const frame_t &frame, const Policy &policy, const std::vector<bin
             }
         }
     }
+
+    if (msaa) resolve_samples(frame, rect);
 }
 
 } // namespace
@@ -707,6 +843,7 @@ struct renderer_t::state_t {
     render_scratch_t scratch;
     std::vector<bin_chunk_t> chunks;
     std::vector<tile_work_t> tile_order;
+    msaa_buffers_t msaa;
 
     explicit state_t(const unsigned threads) : pool(threads) {}
 };
@@ -725,23 +862,68 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
 
     thread_pool_t &pool = state_->pool;
     render_scratch_t *scratch = &state_->scratch;
+    msaa_buffers_t &msaa = state_->msaa;
     const bool threaded = pool.size() > 1;
-
-    if (!threaded && clear_color) {
-        openrast::clear_buf_FB2(fb, *clear_color);
-        openrast::clear_DB(db, INFINITY);
-    }
 
     const pixel_rect_t screen = {0, 0, static_cast<int32_t>(fb->width) - 1, static_cast<int32_t>(fb->height) - 1};
     const tile_grid_t grid = tile_grid_t::make(screen);
 
     const size_t vertex_count = mesh->vertex_count();
     const size_t triangle_count = mesh->triangle_count();
+    const size_t pixels = static_cast<size_t>(fb->width) * fb->height;
+
+    frame_t frame{};
+    frame.fb = fb;
+    frame.db = db;
+    frame.target = openrast::simd::single_sample_target(fb, db);
+    frame.samples = 1;
+    frame.sample_reach = 0.0f;
+
+    // an empty mesh needs no samples: fb gets cleared like without msaa, the next msaa call starts its samples from that
+    const bool use_msaa = settings->msaa == openrast::simd::MSAA_SAMPLES && triangle_count > 0;
+    if (use_msaa) {
+        constexpr size_t S = openrast::simd::MSAA_SAMPLES;
+        if (msaa.capacity < pixels) {
+            // the old planes go first, so there is never room for both
+            msaa.color.reset();
+            msaa.depth.reset();
+            msaa.capacity = 0;
+            msaa.fb = nullptr;
+            msaa.color.reset(new uint32_t[S * pixels]);
+            msaa.depth.reset(new float[S * pixels]);
+            msaa.capacity = pixels;
+        }
+        // only marks the tiles, see tile_samples_t
+        if (clear_color) {
+            msaa.tiles.assign(grid.count(), TILE_CLEARED);
+            msaa.clear_color = *clear_color;
+        } else if (!msaa.hold(fb, db)) {
+            msaa.tiles.assign(grid.count(), TILE_MIRROR);
+        }
+        msaa.fb = fb;
+        msaa.db = db;
+        msaa.width = fb->width;
+        msaa.height = fb->height;
+
+        frame.target = {msaa.color.get(), msaa.depth.get(), fb->width, pixels};
+        frame.samples = openrast::simd::MSAA_SAMPLES;
+        frame.sample_reach = openrast::simd::MSAA_REACH;
+    } else if ((triangle_count > 0 || clear_color) && (msaa.fb == fb || msaa.db == db)) {
+        // fb or db get drawn without the samples, they don't show the same picture anymore
+        msaa.fb = nullptr;
+    }
+
+    // msaa always draws tile by tile, even on one thread: it keeps track of its samples per tile, and a tile's
+    // samples stay in the cache from the first triangle to the resolve
+    const bool tiled = threaded || use_msaa;
+
+    if (!tiled && clear_color) {
+        openrast::clear_buf_FB2(fb, *clear_color);
+        openrast::clear_DB(db, INFINITY);
+    }
+
     if (triangle_count == 0) {
-        if (threaded && clear_color) {
-            frame_t frame{};
-            frame.fb = fb;
-            frame.db = db;
+        if (tiled && clear_color) {
             pool.parallel_for(grid.count(), [&](const size_t tile, unsigned) { clear_rect(frame, grid.tile_rect(tile), *clear_color); });
         }
         return;
@@ -749,10 +931,7 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
 
     const float aspect = static_cast<float>(fb->width) / static_cast<float>(fb->height);
     const mat4f_t model_view = mat4f_mul(camera_view(camera), *model_matrix);
-    frame_t frame{};
     frame.mvp = mat4f_mul(camera_projection(camera, aspect), model_view);
-    frame.fb = fb;
-    frame.db = db;
     frame.mesh = mesh;
     frame.scratch = scratch;
     frame.light = default_light();
@@ -788,7 +967,7 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
     const auto draw = [&](const auto &policy) {
         using policy_t = std::decay_t<decltype(policy)>;
 
-        if (!threaded) {
+        if (!tiled) {
             direct_sink_t<policy_t> sink{frame, policy, screen, scratch->screen.data()};
             walk_triangles(frame, policy, 0, triangle_count, sink);
             return;
@@ -820,7 +999,7 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
         });
 
         pool.parallel_for(grid.count(), [&](const size_t i, unsigned) {
-            draw_tile(frame, policy, chunks, chunk_count, grid, order[i].tile, clear_color);
+            draw_tile(frame, policy, chunks, chunk_count, grid, order[i].tile, clear_color, use_msaa ? &msaa : nullptr);
         });
     };
 

@@ -4,17 +4,18 @@
 # usage: scripts/make_readme_media.sh        (make media also draws the benchmark chart)
 #
 # Needs build/openrast (make), ffmpeg with drawtext and python3 for the test models.
-# Environment: BIN (default build/openrast), OUT (default docs/media).
+# Environment: BIN (default build/openrast), OUT (default docs/media), ONLY (some of turntables, filtering,
+# msaa, viewer, separated by spaces, to make only those; default all).
 #
-# The animations are rendered at twice their size and scaled down: OpenRast has no anti-aliasing, and hard
-# stair-stepped edges turn into flickering dither once a GIF squeezes them into 256 colors. The texture filter
-# picture is not scaled, it shows OpenRast's own pixels, because scaling would smooth away the very aliasing
-# it is about.
+# The animations are rendered at twice their size and scaled down: hard stair-stepped edges turn into
+# flickering dither once a GIF squeezes them into 256 colors. The texture filter picture is not scaled, it
+# shows OpenRast's own pixels, because scaling would smooth away the very aliasing it is about.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN=${BIN:-build/openrast}
 OUT=${OUT:-docs/media}
+ONLY=${ONLY:-turntables filtering msaa viewer}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -23,7 +24,12 @@ for tool in ffmpeg python3 awk; do
 done
 [ -x "$BIN" ] || { echo "make_readme_media: $BIN not found, run make first" >&2; exit 1; }
 
-for model in torus textured_torus knot_400k checker_plane; do
+# wanted <part>: whether ONLY asks for it
+wanted() {
+    [[ " $ONLY " == *" $1 "* ]]
+}
+
+for model in torus textured_torus knot_100k knot_400k checker_plane; do
     [ -f "models/$model.obj" ] || python3 scripts/gen_test_models.py "models/$model.obj"
 done
 mkdir -p "$OUT"
@@ -76,32 +82,50 @@ gif() {
     echo "wrote $OUT/$out ($(du -k "$OUT/$out" | cut -f1) KiB)"
 }
 
-echo "rendering the turntables ..."
-turntable textured textured_torus 440 330 60 28 12 -filter trilinear
-turntable knot knot_400k 440 330 60 18 10
-gif hero.gif 20 440 330 textured: knot:
+if wanted turntables; then
+    echo "rendering the turntables ..."
+    turntable textured textured_torus 440 330 60 28 12 -filter trilinear
+    turntable knot knot_400k 440 330 60 18 10
+    gif hero.gif 20 440 330 textured: knot:
 
-turntable flat torus 296 222 48 38 24 -shade flat
-turntable smooth torus 296 222 48 38 24 -shade smooth
-turntable normals torus 296 222 48 38 24 -shade normals
-gif shading.gif 16 296 222 flat:flat smooth:smooth normals:normals
+    turntable flat torus 296 222 48 38 24 -shade flat
+    turntable smooth torus 296 222 48 38 24 -shade smooth
+    turntable normals torus 296 222 48 38 24 -shade normals
+    gif shading.gif 16 296 222 flat:flat smooth:smooth normals:normals
+fi
 
-echo "rendering the texture filters ..."
-inputs=()
-graph=""
-k=0
-for filter in nearest bilinear trilinear; do
-    # rendered taller and cut, so that the plane fills the picture instead of an empty sky
-    "$BIN" -obj models/checker_plane.obj -w 296 -h 300 -yaw 20 -pitch 12 -zoom 0.25 -filter "$filter" \
-        -ppm "$WORK/$filter.ppm" >/dev/null
-    inputs+=(-i "$WORK/$filter.ppm")
-    pad=""
-    [ "$filter" != trilinear ] && pad=",pad=298:200:0:0:0x2a2a2a"
-    graph+="[$k:v]crop=296:200:0:82,$(label "$filter")$pad[p$k];"
-    k=$((k + 1))
-done
-ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph}[p0][p1][p2]hstack=inputs=3" -frames:v 1 "$OUT/filtering.png"
-echo "wrote $OUT/filtering.png ($(du -k "$OUT/filtering.png" | cut -f1) KiB)"
+if wanted filtering; then
+    echo "rendering the texture filters ..."
+    inputs=()
+    graph=""
+    k=0
+    for filter in nearest bilinear trilinear; do
+        # rendered taller and cut, so that the plane fills the picture instead of an empty sky
+        "$BIN" -obj models/checker_plane.obj -w 296 -h 300 -yaw 20 -pitch 12 -zoom 0.25 -filter "$filter" \
+            -ppm "$WORK/$filter.ppm" >/dev/null
+        inputs+=(-i "$WORK/$filter.ppm")
+        pad=""
+        [ "$filter" != trilinear ] && pad=",pad=298:200:0:0:0x2a2a2a"
+        graph+="[$k:v]crop=296:200:0:82,$(label "$filter")$pad[p$k];"
+        k=$((k + 1))
+    done
+    ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph}[p0][p1][p2]hstack=inputs=3" -frames:v 1 "$OUT/filtering.png"
+    echo "wrote $OUT/filtering.png ($(du -k "$OUT/filtering.png" | cut -f1) KiB)"
+fi
+
+if wanted msaa; then
+    # the same crop of the knot without and with msaa, every pixel scaled to 3 x 3 so the edges can be seen
+    echo "rendering msaa ..."
+    for samples in 1 4; do
+        "$BIN" -obj models/knot_100k.obj -w 480 -h 300 -yaw 60 -pitch 25 -zoom 0.8 -msaa "$samples" \
+            -ppm "$WORK/msaa$samples.ppm" >/dev/null
+    done
+    crop="crop=110:80:205:70,scale=330:240:flags=neighbor"
+    ffmpeg -v error -y -i "$WORK/msaa1.ppm" -i "$WORK/msaa4.ppm" -filter_complex \
+        "[0:v]$crop,$(label 'msaa off'),pad=332:240:0:0:0x2a2a2a[a];[1:v]$crop,$(label '-msaa 4')[b];[a][b]hstack=inputs=2" \
+        -frames:v 1 "$OUT/msaa.png"
+    echo "wrote $OUT/msaa.png ($(du -k "$OUT/msaa.png" | cut -f1) KiB)"
+fi
 
 # The viewer animation records the real GTK window, with its frame and the live stats in the title, on a
 # virtual X screen while xdotool plays the keys and the mouse. It needs xvfb-run, xdotool, openbox (the window
@@ -160,4 +184,4 @@ EOF
         -loop 0 "$OUT/viewer.gif"
     echo "wrote $OUT/viewer.gif ($(du -k "$OUT/viewer.gif" | cut -f1) KiB)"
 }
-record_viewer
+if wanted viewer; then record_viewer; fi
