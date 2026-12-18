@@ -12,6 +12,9 @@ The model is picked by the file name:
     textured_torus.obj  torus with 3 materials: a png texture, an rle tga texture and a plain color,
                         writes textured_torus.mtl, checker.png and bricks.tga next to it
     checker_plane.obj   big plane with a repeating checker texture, shows what mip mapping is for
+    bumpy_torus.obj     torus with normal maps: tiles with a gray bump (height) map and rivets with an rgb
+                        normal map, writes bumpy_torus.mtl, tiles.png, tiles_height.png, rivets.png and
+                        rivets_normal.png next to it
 """
 
 import math
@@ -211,6 +214,103 @@ def textured_torus(f, R=1.0, r=0.4, N=64, M=32):
             f.write("f " + " ".join(refs) + "\n")
 
 
+def tile_height(x, y, size=256, tiles=4, grout=5, bevel=7):
+    """1 on the tiles, 0 in the grout between them, with a rounded bevel along the edges"""
+    cell = size // tiles
+    edge = min(x % cell, cell - 1 - x % cell, y % cell, cell - 1 - y % cell) - grout / 2
+    if edge <= 0:
+        return 0.0
+    t = min(edge / bevel, 1.0)
+    return math.sin(t * math.pi / 2)
+
+
+def tile_pixel(x, y, size=256, tiles=4):
+    """terracotta tiles, every one a little different, in light grout"""
+    if tile_height(x, y) == 0.0:
+        return (200, 196, 186)
+    cell = size // tiles
+    k = ((x // cell) * 7 + (y // cell) * 13) % 5
+    grain = ((x * 31 + y * 17) % 13) - 6
+    return (178 + 9 * k + grain, 92 + 6 * k + grain, 62 + 3 * k + grain)
+
+
+def rivet_normal(x, y, size=256, count=8, radius=11.0):
+    """a plate with a grid of round rivets at the point (x, y): the normal of a sphere cap inside, flat outside.
+    y points up"""
+    cell = size / count
+    dx = x % cell - cell / 2
+    dy = -(y % cell - cell / 2)
+    r2 = dx * dx + dy * dy
+    if r2 >= radius * radius:
+        return (0.0, 0.0, 1.0)
+    # a flat cap: the sphere is wider than the rivet
+    sphere = radius * 1.6
+    z = math.sqrt(sphere * sphere - r2)
+    return (dx / sphere, dy / sphere, z / sphere)
+
+
+def rivet_samples(x, y, steps=4):
+    """the normals at steps x steps points inside pixel (x, y), so the edges of the rivets come out smooth"""
+    return [rivet_normal(x + (i + 0.5) / steps, y + (j + 0.5) / steps) for i in range(steps) for j in range(steps)]
+
+
+def rivet_normal_pixel(x, y):
+    samples = rivet_samples(x, y)
+    n = [sum(s[k] for s in samples) for k in range(3)]
+    length = math.sqrt(sum(c * c for c in n))
+    return tuple(max(0, min(255, round(c / length * 127.5 + 127.5))) for c in n)
+
+
+def rivet_pixel(x, y):
+    """brushed steel, a little darker on the rivets"""
+    samples = rivet_samples(x, y)
+    covered = sum(1 for s in samples if s[2] < 1.0) / len(samples)
+    brushed = ((y * 7 + (x // 3) * 3) % 9) - 4
+    base = round(150 + brushed - 12 * covered)
+    return (base - 6, base, base + 8)
+
+
+def bumpy_torus(f, R=1.0, r=0.4, N=96, M=48):
+    directory = os.path.dirname(f.name)
+    write_png(os.path.join(directory, "tiles.png"), 256, 256, tile_pixel)
+    write_png(os.path.join(directory, "tiles_height.png"), 256, 256,
+              lambda x, y: (round(tile_height(x, y) * 255),) * 3)
+    write_png(os.path.join(directory, "rivets.png"), 256, 256, rivet_pixel)
+    write_png(os.path.join(directory, "rivets_normal.png"), 256, 256, rivet_normal_pixel)
+    with open(os.path.join(directory, "bumpy_torus.mtl"), "w") as m:
+        m.write("# made by gen_test_models.py\n")
+        m.write("newmtl tiles\nKd 1 1 1\nmap_Kd tiles.png\nbump -bm 1.5 tiles_height.png\n\n")
+        m.write("newmtl rivets\nKd 1 1 1\nmap_Kd rivets.png\nnorm rivets_normal.png\n")
+
+    f.write("# torus with normal maps\nmtllib bumpy_torus.mtl\no torus\n")
+    for i in range(N):
+        for j in range(M):
+            u, v = 2 * math.pi * i / N, 2 * math.pi * j / M
+            x = (R + r * math.cos(v)) * math.cos(u)
+            y = r * math.sin(v)
+            z = (R + r * math.cos(v)) * math.sin(u)
+            f.write(f"v {x:.5f} {y:.5f} {z:.5f}\n")
+            f.write(f"vn {math.cos(v) * math.cos(u):.4f} {math.sin(v):.4f} {math.cos(v) * math.sin(u):.4f}\n")
+    for i in range(N + 1):
+        for j in range(M + 1):
+            f.write(f"vt {8 * i / N:.5f} {2 * j / M:.5f}\n")
+
+    current = None
+    for i in range(N):
+        for j in range(M):
+            material = "tiles" if i < N // 2 else "rivets"
+            if material != current:
+                f.write(f"usemtl {material}\n")
+                current = material
+            corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            refs = []
+            for ci, cj in corners:
+                vertex = (ci % N) * M + (cj % M) + 1
+                uv = ci * (M + 1) + cj + 1
+                refs.append(f"{vertex}/{uv}/{vertex}")
+            f.write("f " + " ".join(refs) + "\n")
+
+
 def checker_plane(f, size=20.0, repeats=12):
     directory = os.path.dirname(f.name)
     write_png(os.path.join(directory, "checker.png"), 256, 256, checker_pixel)
@@ -232,6 +332,7 @@ MODELS = {
     "knot_400k.obj": lambda f: knot(f, 1600, 128),
     "textured_torus.obj": textured_torus,
     "checker_plane.obj": checker_plane,
+    "bumpy_torus.obj": bumpy_torus,
 }
 
 

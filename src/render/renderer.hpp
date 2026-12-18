@@ -39,6 +39,9 @@ struct render_settings_t {
     shade_mode_t shade = SHADE_SMOOTH;
     bool cull_backfaces = false; // only correct for closed models, open ones get holes where you see their back
     texture_filter_t filter = FILTER_TRILINEAR;
+    // smooth shading: the normal maps of the materials (mesh_t::tangents) bump the surface. false draws it as if
+    // there were none
+    bool normal_maps = true;
     // samples per pixel: 1, or 4 for 4x msaa (smooth edges, shaded once per pixel), anything else counts as 1
     uint8_t msaa = 1;
     lighting_t lighting; // flat and smooth shading, the default is one light that moves with the camera

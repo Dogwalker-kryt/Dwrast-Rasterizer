@@ -18,6 +18,7 @@ running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#r
 | Rasterize a triangle yourself | `openrast::simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
 | Lights | `lighting_t`, `directional_light_t`, `lighting_preset()` in `render/lighting.hpp`, `render_settings_t::lighting` |
 | Shadows | `shadow_map_t`, `shadow_map_aim()` in `render/shadow_map.hpp`, `renderer_t::render_shadow_map()` |
+| Normal maps | `material_t::normal_image`, `normal_map_from_heights()`, `normal_map_from_normals()` in `render/normal_map.hpp`, `mesh_t::tangents`, `render_settings_t::normal_maps` |
 | Shading | The shaders in `render/shading.hpp` |
 | Textures | `texture_t`, `texture_build()` in `render/texture.hpp`, the samplers in `render/texture_sample.hpp` |
 | Decode images | `image_load()`, `image_decode()` and `image_t` in `image/image.hpp` |
@@ -102,6 +103,27 @@ Only the light the map was aimed with casts shadows, in flat and smooth shading.
 while that light stays in the world and the meshes that cast shadows don't move; aim it again (which empties it) and
 redraw it when they do, or when the light follows the camera and the camera moves. A map with as many texels per side
 as the shorter side of the image has pixels gives sharp shadows when the sphere about fills the view.
+
+## Normal maps
+
+Bump and normal maps come with the materials: `materials_load()` reads `norm`, `map_Bump` and `bump` and turns them
+into the tangent space normal maps the shaders read (`material_t::normal_image`), and `mesh_build()` gives the mesh its
+tangents. Smooth shading uses them unless `render_settings_t::normal_maps` is false. To add one to a material yourself,
+put the image into the library and point the material at it before `mesh_build()`:
+
+```cpp
+image_t heights;                                       // white is high, black is low
+std::string error;
+if (image_load("bumps.png", &heights, &error)) {
+    library.images.push_back(normal_map_from_heights(heights, 1.0f)); // the multiplier is -bm
+    library.image_paths.push_back("bumps.png");
+    library.materials[0].normal_image = static_cast<int>(library.images.size()) - 1;
+}
+mesh_build(&model, &library, MESH_DEFAULT_CREASE_ANGLE, &mesh);
+```
+
+A normal map image (`normal_map_from_normals()`) has to follow OpenGL's convention: green points up in the image,
+toward where v of the OBJ file grows. Maps made for DirectX have green the other way.
 
 ## Conventions
 

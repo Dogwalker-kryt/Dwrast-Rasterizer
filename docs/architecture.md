@@ -58,6 +58,7 @@ flowchart TD
 | `src/render/renderer_detail.hpp` | The frame: vertex stage, clipping, binning, tiles, threads, the policies |
 | `src/render/renderer_textured*.cpp` | Compile the textured draws, without and with shadows, in parallel with `renderer.cpp` |
 | `src/render/lighting.*` | Ambient light, directional lights and the lighting presets |
+| `src/render/normal_map.*` | Bump maps (heights) and normal map files into the normal maps the shaders read |
 | `src/render/shadow_map.*` | Shadow maps: aiming one at the scene from a light |
 | `src/render/shading.hpp` | Lights in view space, Blinn-Phong, shadow lookups and the per-pixel shaders |
 | `src/render/thread_pool.*` | Persistent worker threads |
@@ -93,8 +94,11 @@ This happens once, in `load_model()`, before GTK starts: GTK switches the proces
 
 1. **`obj_load()`** reads positions, texture coordinates, normals, vertex colors (`v x y z r g b`), faces with any
    number of corners and negative indices, `mtllib` and `usemtl`. Invalid or non-finite numbers are rejected.
-2. **`materials_load()`** parses the MTL files the OBJ names. Only the diffuse color `Kd` and texture `map_Kd` (with its
-   `-s` and `-o` options) are used. Paths written on Windows still resolve: backslashes become slashes and every path
+2. **`materials_load()`** parses the MTL files the OBJ names. Only the diffuse color `Kd`, the texture `map_Kd` (with its
+   `-s` and `-o` options) and the bump or normal map (`norm`, `map_Bump`, `bump`, with `-bm`) are used. A bump map
+   becomes a normal map right away: a gray one holds heights, and `normal_map_from_heights()` takes the slopes between
+   neighbouring texels; a colored one, and any `norm`, is a normal map already and `normal_map_from_normals()` only
+   applies `-bm`. Paths written on Windows still resolve: backslashes become slashes and every path
    component is matched without regard to case (`find_file()`). Each texture is decoded by `image_load()`, which picks
    the decoder from the file's first bytes; TGA has no signature and is chosen by the `.tga` ending. Images with more
    than `IMAGE_MAX_PIXELS` pixels (as many as 8192 × 8192) or a side longer than 16384 are rejected when the header is
@@ -108,12 +112,17 @@ This happens once, in `load_model()`, before GTK starts: GTK switches the proces
    - Every triangle is then wound so its geometric normal points the same way as its vertex normals. That makes
      back-face culling and two-sided lighting agree with the shading.
    - Corners with the same position, normal, texture coordinate and material are merged into one render vertex.
-     Vertices on hard edges, texture seams and material borders are split.
+     Vertices on hard edges, texture seams and material borders are split. With normal maps also where a texture is
+     mirrored: there the two sides have tangent frames of opposite handedness, which can't be averaged.
+   - With normal maps every vertex gets a **tangent**: the direction in which u grows, averaged over its triangles by
+     area and made perpendicular to its normal, plus the handedness in w. The bitangent, where v grows, is
+     `w · cross(normal, tangent)` and is computed per pixel instead of stored.
    - `v` is flipped, because OBJ counts it from the bottom and images are stored from the top row down.
    - Per triangle it stores a face normal, a face color and a texture index; per mesh it notes whether every vertex has
      the same color (`uniform_color`), so the shaders can skip interpolating it.
-   - If at least one triangle has a texture, every image becomes a texture with **`texture_build()`**, plus a 1 × 1
-     white one at index 0 for the triangles without. `texture_build()` builds the mip levels down to 1 × 1 (at most
+   - If at least one triangle has a texture or a normal map, every image becomes a texture with **`texture_build()`**,
+     plus a 1 × 1 white one at index 0 for the triangles without a texture and, with normal maps, a flat 1 × 1 normal
+     map at the end for the triangles without one. `texture_build()` builds the mip levels down to 1 × 1 (at most
      16) with a 2 × 2 box filter. All levels live in one array; `level_offset`, `level_width` and `level_height` hold
      16 entries each, so the sampler can look up the level of 8 pixels with two AVX2 registers.
 4. **`fit_model_matrix()`** and **`fit_camera_distance()`** put the model in a unit sphere at the origin and move the
@@ -143,7 +152,7 @@ which is kept between frames so a frame doesn't allocate:
   side of the **guard band**, which is four times as far from the center as the screen edges (NDC x, y in [−4, 4]).
 - **Screen coordinates**, unless the vertex is behind the near plane: x and y in pixels, **snapped to 1/16 pixel**
   (`snap_to_subpixel()`), NDC z for the depth test and 1 / w for perspective correction.
-- **View-space normals**, when the shading mode needs them.
+- **View-space normals**, when the shading mode needs them, and **view-space tangents** for normal maps.
 - **Shadow map coordinates**, with shadows: texel x, y and depth as the light sees the vertex (see [Shadows](#shadows)).
 
 With several threads the vertices are transformed in blocks of 4096.
@@ -271,7 +280,13 @@ pixel loop without virtual calls.
   `texture_sample_trilinear()` takes the mip level from the derivatives: log2 of how many texels one pixel step covers,
   along the screen axis where that is more. It samples the two levels around it bilinearly and blends them. Nearest
   and bilinear filtering are there for comparison.
-- **Normals**: the view-space normal as a color.
+- **Normal maps** (textured smooth with `NormalMap`): the normal map is sampled with the same filter as the texture,
+  each channel read as `(value − 128) / 127`, so a flat texel (128, 128, 255) is exactly (0, 0, 1). The new normal is
+  `x · tangent + y · bitangent + z · normal` with the interpolated vectors as they are, unnormalized, which is what
+  bakers following MikkTSpace expect; the light divides by the length anyway. `x · tangent` comes first and
+  `z · normal` last, so a flat texel gives back the interpolated normal bit for bit and the image is the same as
+  without the normal map. Seen from behind, the normal, the tangent and the handedness all flip with the facing.
+- **Normals**: the view-space normal as a color, without normal maps.
 
 `pack_rgb()` clamps the result to [0, 1] and turns NaN into 0 before converting it to bytes, since converting NaN to
 an integer is undefined behavior.

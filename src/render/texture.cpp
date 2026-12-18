@@ -145,3 +145,11 @@ texture_t texture_white() {
     white.pixels = {0xFFFFFFFFu};
     return texture_build(white);
 }
+
+texture_t texture_flat_normal() {
+    image_t flat;
+    flat.width = 1;
+    flat.height = 1;
+    flat.pixels = {0xFF8080FFu};
+    return texture_build(flat);
+}

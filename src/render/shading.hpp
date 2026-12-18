@@ -379,12 +379,19 @@ struct phong_shader_t {
 
 /**
  * @brief a texture times the surface color, lit per triangle (flat) or per pixel (Smooth)
- * @note varyings: normal xyz when Smooth, then u v, then rgb when VertexColor, then the shadow map coordinates
- *       when Shadow. u and v are in image space: (0, 0) is the top left corner of the texture, (1, 1) the bottom right
+ * @note varyings: normal xyz when Smooth, then the tangent xyz with NormalMap, then u v, then rgb when VertexColor,
+ *       then the shadow map coordinates when Shadow. u and v are in image space: (0, 0) is the top left corner of
+ *       the texture, (1, 1) the bottom right
+ * @note with NormalMap the normal map turns the normal: its texel (x, y, z) (see normal_map.hpp) gives
+ *       x * tangent + y * bitangent + z * normal, the bitangent is bitangent_sign * cross(normal, tangent). none of
+ *       them gets made unit length first, the light takes care of the length (that is also how bakers that follow
+ *       MikkTSpace expect it). a flat texel (128, 128, 255) leaves the normal exactly as it is
  */
-template <bool Smooth, bool VertexColor, bool Shadow = false>
+template <bool Smooth, bool VertexColor, bool Shadow = false, bool NormalMap = false>
 struct textured_shader_t {
-    static constexpr int UV = Smooth ? 3 : 0;
+    static_assert(Smooth || !NormalMap, "normal maps need per pixel lighting");
+    static constexpr int TANGENT = 3;
+    static constexpr int UV = Smooth ? (NormalMap ? 6 : 3) : 0;
     static constexpr int COLOR = UV + 2;
     static constexpr int SHADOW = COLOR + (VertexColor ? 3 : 0);
     static constexpr int VARYINGS = SHADOW + (Shadow ? 3 : 0);
@@ -392,6 +399,8 @@ struct textured_shader_t {
     static constexpr int DERIVATIVES = 2;
 
     const texture_t *texture;
+    const texture_t *normal_map;      // NormalMap only
+    __m256 bitangent_sign;            // NormalMap only: the handedness of the tangents (mesh_t::tangents) times the facing
     const light8_t *light;            // Smooth only
     __m256 lit[3], shine[3];          // flat only, the triangle is lit once (without the shadowed light with Shadow)
     __m256 shadow_lit[3], shadow_shine[3]; // flat with Shadow: what the shadowed light adds
@@ -430,8 +439,38 @@ struct textured_shader_t {
         if constexpr (Shadow) in_light = shadow->lit(var[SHADOW], var[SHADOW + 1], var[SHADOW + 2]);
 
         if constexpr (Smooth) {
+            __m256 nx = var[0];
+            __m256 ny = var[1];
+            __m256 nz = var[2];
+            if constexpr (NormalMap) {
+                texel8_t t;
+                if (filter == FILTER_TRILINEAR) {
+                    t = texture_sample_trilinear(*normal_map, u, v, texture_lod(*normal_map, ddx[0], ddx[1], ddy[0], ddy[1]));
+                } else if (filter == FILTER_BILINEAR) {
+                    t = texture_sample_bilinear(*normal_map, u, v, _mm256_setzero_si256());
+                } else {
+                    t = texture_sample_nearest(*normal_map, u, v);
+                }
+                // 128 is 0 and 255 is 1, exactly
+                const __m256 center = _mm256_set1_ps(128.0f);
+                const __m256 inv_127 = _mm256_set1_ps(1.0f / 127.0f);
+                const __m256 x = _mm256_mul_ps(_mm256_sub_ps(t.r, center), inv_127);
+                const __m256 y = _mm256_mul_ps(_mm256_sub_ps(t.g, center), inv_127);
+                const __m256 z = _mm256_mul_ps(_mm256_sub_ps(t.b, center), inv_127);
+
+                const __m256 tx = var[TANGENT];
+                const __m256 ty = var[TANGENT + 1];
+                const __m256 tz = var[TANGENT + 2];
+                const __m256 bx = _mm256_mul_ps(bitangent_sign, _mm256_fmsub_ps(ny, tz, _mm256_mul_ps(nz, ty)));
+                const __m256 by = _mm256_mul_ps(bitangent_sign, _mm256_fmsub_ps(nz, tx, _mm256_mul_ps(nx, tz)));
+                const __m256 bz = _mm256_mul_ps(bitangent_sign, _mm256_fmsub_ps(nx, ty, _mm256_mul_ps(ny, tx)));
+                // the normal last, so z = 1 with x = y = 0 gives it back unchanged
+                nx = _mm256_fmadd_ps(nx, z, _mm256_fmadd_ps(bx, y, _mm256_mul_ps(tx, x)));
+                ny = _mm256_fmadd_ps(ny, z, _mm256_fmadd_ps(by, y, _mm256_mul_ps(ty, x)));
+                nz = _mm256_fmadd_ps(nz, z, _mm256_fmadd_ps(bz, y, _mm256_mul_ps(tz, x)));
+            }
             __m256 l[3], s[3];
-            light->template terms<Shadow>(var[0], var[1], var[2], l, s, in_light);
+            light->template terms<Shadow>(nx, ny, nz, l, s, in_light);
             return pack_rgb(_mm256_fmadd_ps(r, l[0], s[0]), _mm256_fmadd_ps(g, l[1], s[1]), _mm256_fmadd_ps(b, l[2], s[2]));
         } else if constexpr (Shadow) {
             __m256 l[3], s[3];

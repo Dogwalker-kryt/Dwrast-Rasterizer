@@ -6,6 +6,7 @@
 #include "../src/rasterizer/simd/triangle_shaded_avx2.hpp"
 #include "../src/render/camera.hpp"
 #include "../src/render/mesh.hpp"
+#include "../src/render/normal_map.hpp"
 #include "../src/render/renderer.hpp"
 #include "../src/render/shading.hpp"
 #include "test_common.hpp"
@@ -498,7 +499,7 @@ static std::string soup_obj_text(const uint32_t seed, const bool textured = fals
 /**
  * @brief the soup with its materials: two textures (one with odd sizes), a plain color and a repeating floor
  */
-static mesh_t build_textured_soup(const std::string &text) {
+static mesh_t build_textured_soup(const std::string &text, const bool normal_maps = false) {
     obj_model model{};
     CHECK(load_obj_text(text.c_str(), &model), "textured soup: parse failed");
 
@@ -530,6 +531,14 @@ static mesh_t build_textured_soup(const std::string &text) {
     gradient.height = 23;
     for (uint32_t i = 0; i < 37 * 23; ++i) gradient.pixels.push_back(0xFF000000u | (i % 37 * 7) << 16 | (i / 37 * 11) << 8 | (i * 13 & 0xFF));
     library.images = {checker, gradient};
+    if (normal_maps) {
+        // bumps from the gradient for two materials, the others get the flat normal map
+        library.images.push_back(normal_map_from_heights(gradient, 4.0f));
+        for (size_t i = 0; i < model.material_name_count; ++i) {
+            const std::string name = model.material_names[i];
+            if (name == "checker" || name == "floor") library.materials[i].normal_image = 2;
+        }
+    }
 
     mesh_t mesh;
     CHECK(mesh_build(&model, &library, 1.0471976f, &mesh), "textured soup: build failed");
@@ -678,6 +687,23 @@ static void test_threads_match_single_textured() {
     cases = 0;
     const int white_mismatched = compare_threads(white, "white textured soup", settings_list, &cases);
     CHECK(white_mismatched == 0, "threads: %d of %d uniform textured renders differ from the single threaded one", white_mismatched, cases);
+
+    // normal maps: clipped triangles carry the tangent too, the most varyings of all
+    const mesh_t bumpy = build_textured_soup(soup_obj_text(8, true), true);
+    CHECK(bumpy.normal_mapped(), "textured soup: has no normal maps");
+    std::vector<render_settings_t> smooth_list;
+    for (const render_settings_t &s : settings_list) {
+        if (s.shade == SHADE_SMOOTH) smooth_list.push_back(s);
+    }
+    cases = 0;
+    const int bumpy_mismatched = compare_threads(bumpy, "normal mapped soup", smooth_list, &cases);
+    CHECK(bumpy_mismatched == 0, "threads: %d of %d normal mapped renders differ from the single threaded one", bumpy_mismatched, cases);
+    mesh_t white_bumpy = bumpy;
+    std::fill(white_bumpy.colors.begin(), white_bumpy.colors.end(), vec3f_t{1.0f, 1.0f, 1.0f});
+    white_bumpy.uniform_color = true;
+    cases = 0;
+    const int white_bumpy_mismatched = compare_threads(white_bumpy, "white normal mapped soup", smooth_list, &cases);
+    CHECK(white_bumpy_mismatched == 0, "threads: %d of %d uniform normal mapped renders differ", white_bumpy_mismatched, cases);
 }
 
 /**
@@ -1060,6 +1086,7 @@ int main() {
     run_image_tests();
     run_texture_tests();
     run_lighting_tests();
+    run_normal_map_tests();
 
     printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

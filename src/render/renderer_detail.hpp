@@ -30,6 +30,7 @@ struct render_scratch_t {
     std::vector<vec3f_t> normals;   // view space, only set when the shade mode needs them
     std::vector<uint16_t> outcodes; // clip planes the vertex is outside of
     std::vector<vec3f_t> shadow;    // shadow map texel x, y and NDC depth, only set with shadows
+    std::vector<vec3f_t> tangents;  // view space, only set with normal maps
 };
 
 enum outcode_bits : uint16_t {
@@ -123,6 +124,7 @@ struct frame_t {
     float half_width;
     float half_height;
     bool cull_backfaces;
+    bool tangents; // smooth shading with normal maps: transform_vertices() fills scratch->tangents
 
     // shadows: transform_vertices() fills scratch->shadow and the policies with Shadow read it
     bool shadows;
@@ -165,6 +167,13 @@ inline void transform_vertices(const frame_t &frame, const bool need_normals, re
         outcodes[i] = code;
         if (!(code & OUT_NEAR)) screen[i] = project_to_screen(c, half_width, half_height);
         if (need_normals) view_normals[i] = mat3f_mul_vec3f(normal_matrix, normals[i]);
+    }
+
+    if (frame.tangents) {
+        // directions along the surface turn like the normals, the model matrix only scales uniformly
+        const vec4f_t *tangents = frame.mesh->tangents.data();
+        vec3f_t *view_tangents = scratch->tangents.data();
+        for (size_t i = first; i < last; ++i) view_tangents[i] = mat3f_mul_vec3f(normal_matrix, {tangents[i].x, tangents[i].y, tangents[i].z});
     }
 
     if (!frame.shadows) return;
@@ -328,10 +337,12 @@ struct textured_flat_policy_t {
 /**
  * @brief texture times color, lit per pixel like smooth_policy_t
  */
-template <bool VertexColor, bool Shadow>
+template <bool VertexColor, bool Shadow, bool NormalMap = false>
 struct textured_smooth_policy_t {
-    using shader_t = textured_shader_t<true, VertexColor, Shadow>;
+    using shader_t = textured_shader_t<true, VertexColor, Shadow, NormalMap>;
     static constexpr int N = shader_t::VARYINGS;
+    // the normal, and with normal maps the tangent, turn with the facing
+    static constexpr int TURNED = NormalMap ? 6 : 3;
     texture_filter_t filter;
     __m256 base_r, base_g, base_b;
     const light8_t *light;
@@ -342,27 +353,38 @@ struct textured_smooth_policy_t {
         out[0] = n.x * facing;
         out[1] = n.y * facing;
         out[2] = n.z * facing;
-        out[3] = uv.x;
-        out[4] = uv.y;
+        if constexpr (NormalMap) {
+            const vec3f_t t = frame.scratch->tangents[vertex];
+            out[shader_t::TANGENT] = t.x * facing;
+            out[shader_t::TANGENT + 1] = t.y * facing;
+            out[shader_t::TANGENT + 2] = t.z * facing;
+        }
+        out[shader_t::UV] = uv.x;
+        out[shader_t::UV + 1] = uv.y;
         if constexpr (VertexColor) {
             const vec3f_t c = frame.mesh->colors[vertex];
-            out[5] = c.x;
-            out[6] = c.y;
-            out[7] = c.z;
+            out[shader_t::COLOR] = c.x;
+            out[shader_t::COLOR + 1] = c.y;
+            out[shader_t::COLOR + 2] = c.z;
         }
         if constexpr (Shadow) load_shadow(frame, vertex, out + shader_t::SHADOW);
     }
 
     __always_inline void copy(const float *var, const float facing, float *out) const {
-        out[0] = var[0] * facing;
-        out[1] = var[1] * facing;
-        out[2] = var[2] * facing;
-        for (int i = 3; i < N; ++i) out[i] = var[i];
+        for (int i = 0; i < TURNED; ++i) out[i] = var[i] * facing;
+        for (int i = TURNED; i < N; ++i) out[i] = var[i];
     }
 
-    __always_inline shader_t shader(const frame_t &frame, const size_t triangle, float) const {
+    __always_inline shader_t shader(const frame_t &frame, const size_t triangle, [[maybe_unused]] const float facing) const {
         shader_t s;
         s.texture = &frame.mesh->textures[frame.mesh->triangle_textures[triangle]];
+        s.normal_map = nullptr;
+        s.bitangent_sign = _mm256_setzero_ps();
+        if constexpr (NormalMap) {
+            // the corners of a triangle all have its handedness, mesh_build() doesn't share vertices across it
+            s.normal_map = &frame.mesh->textures[frame.mesh->triangle_normal_maps[triangle]];
+            s.bitangent_sign = _mm256_set1_ps(frame.mesh->tangents[frame.mesh->indexes[triangle * 3]].w * facing);
+        }
         s.light = light;
         for (int i = 0; i < 3; ++i) s.lit[i] = s.shine[i] = s.shadow_lit[i] = s.shadow_shine[i] = _mm256_setzero_ps();
         s.base_r = base_r;
@@ -646,7 +668,7 @@ constexpr int32_t TILE_SHIFT_BIG = 6;
 constexpr size_t MIN_BIG_TILES = 256;
 
 // most varyings a policy can have, clipped triangles store them in the bins
-constexpr int MAX_VARYINGS = 11;
+constexpr int MAX_VARYINGS = 14;
 
 // bin entries are triangle indexes, or with this bit set an index into bin_chunk_t::clipped
 constexpr uint32_t CLIPPED_BIT = 1u << 31;
@@ -978,6 +1000,7 @@ struct render_state_t {
         scratch.outcodes.resize(vertex_count);
         if (need_normals) scratch.normals.resize(vertex_count);
         if (frame.shadows) scratch.shadow.resize(vertex_count);
+        if (frame.tangents) scratch.tangents.resize(vertex_count);
 
         if (pool.size() > 1) {
             const size_t blocks = (vertex_count + VERTEX_BLOCK - 1) / VERTEX_BLOCK;
@@ -1073,6 +1096,7 @@ struct textured_draw_t {
     const color_t *clear_color;
     msaa_buffers_t *samples;
     bool smooth;              // per pixel lighting, else per triangle
+    bool normal_mapped;       // smooth with the normal maps of mesh_t, frame_t::tangents is set
     bool vertex_color;        // the vertices have different colors, else every one has mesh_t::uniform_rgb
     texture_filter_t filter;
     __m256 base_r, base_g, base_b;
@@ -1092,6 +1116,12 @@ void draw_textured(const textured_draw_t &d) {
             draw(textured_flat_policy_t<true, Shadow>{d.filter, d.base_r, d.base_g, d.base_b});
         } else {
             draw(textured_flat_policy_t<false, Shadow>{d.filter, d.base_r, d.base_g, d.base_b});
+        }
+    } else if (d.normal_mapped) {
+        if (d.vertex_color) {
+            draw(textured_smooth_policy_t<true, Shadow, true>{d.filter, d.base_r, d.base_g, d.base_b, d.light8});
+        } else {
+            draw(textured_smooth_policy_t<false, Shadow, true>{d.filter, d.base_r, d.base_g, d.base_b, d.light8});
         }
     } else if (d.vertex_color) {
         draw(textured_smooth_policy_t<true, Shadow>{d.filter, d.base_r, d.base_g, d.base_b, d.light8});

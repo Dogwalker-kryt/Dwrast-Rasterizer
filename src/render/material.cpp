@@ -4,6 +4,7 @@
  */
 
 #include "material.hpp"
+#include "normal_map.hpp"
 #include <dirent.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -37,10 +38,21 @@ bool parse_float(const std::string &token, float *out) {
 }
 
 /**
- * @brief map_Kd [options] file: takes the -s and -o options, skips the others with their arguments.
- *        whatever is left is the file name, it can contain blanks
+ * @brief what a texture statement of an mtl file says
  */
-void parse_texture_statement(const std::vector<std::string> &tokens, mtl_material_t *material) {
+struct texture_statement_t {
+    std::string file;
+    vec2f_t scale = {1.0f, 1.0f};
+    vec2f_t offset = {0.0f, 0.0f};
+    float bump_multiplier = 1.0f;
+};
+
+/**
+ * @brief map_Kd [options] file and the like: takes the -s, -o and -bm options, skips the others with their
+ *        arguments. whatever is left is the file name, it can contain blanks
+ */
+texture_statement_t parse_texture_statement(const std::vector<std::string> &tokens) {
+    texture_statement_t statement;
     size_t i = 1;
     while (i < tokens.size() && tokens[i].size() > 1 && tokens[i][0] == '-' && !std::isdigit(static_cast<unsigned char>(tokens[i][1])) && tokens[i][1] != '.') {
         const std::string option = tokens[i++];
@@ -58,8 +70,9 @@ void parse_texture_statement(const std::vector<std::string> &tokens, mtl_materia
             ++i;
         }
 
-        if (option == "-s" && count >= 1) material->uv_scale = {numbers[0], count >= 2 ? numbers[1] : 1.0f};
-        if (option == "-o" && count >= 1) material->uv_offset = {numbers[0], count >= 2 ? numbers[1] : 0.0f};
+        if (option == "-s" && count >= 1) statement.scale = {numbers[0], count >= 2 ? numbers[1] : 1.0f};
+        if (option == "-o" && count >= 1) statement.offset = {numbers[0], count >= 2 ? numbers[1] : 0.0f};
+        if (option == "-bm" && count >= 1) statement.bump_multiplier = numbers[0];
     }
 
     std::string name;
@@ -70,7 +83,8 @@ void parse_texture_statement(const std::vector<std::string> &tokens, mtl_materia
     for (char &c : name) {
         if (c == '\\') c = '/';
     }
-    material->diffuse_map = name;
+    statement.file = name;
+    return statement;
 }
 
 bool is_file(const std::string &path) {
@@ -93,6 +107,10 @@ std::vector<uint8_t> read_file(const std::string &path, bool *ok) {
     *ok = file.good();
     if (!*ok) return {};
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
+bool same_transform(const vec2f_t a, const vec2f_t b) {
+    return a.x == b.x && a.y == b.y;
 }
 
 /**
@@ -138,7 +156,20 @@ std::vector<mtl_material_t> mtl_parse(const std::string &text) {
                 material.diffuse = {rgb[0], rgb[1], rgb[2]};
             }
         } else if (keyword == "map_Kd") {
-            parse_texture_statement(tokens, &material);
+            const texture_statement_t statement = parse_texture_statement(tokens);
+            material.diffuse_map = statement.file;
+            material.uv_scale = statement.scale;
+            material.uv_offset = statement.offset;
+        } else if (strcasecmp(keyword.c_str(), "map_Bump") == 0 || strcasecmp(keyword.c_str(), "bump") == 0 || keyword == "norm") {
+            // an explicit normal map (norm) wins over a bump map that may hold heights
+            const bool normal_map = keyword == "norm";
+            if (material.bump_is_normal_map && !normal_map) continue;
+            const texture_statement_t statement = parse_texture_statement(tokens);
+            material.bump_map = statement.file;
+            material.bump_is_normal_map = normal_map;
+            material.bump_multiplier = statement.bump_multiplier;
+            material.bump_uv_scale = statement.scale;
+            material.bump_uv_offset = statement.offset;
         }
     }
 
@@ -214,6 +245,50 @@ bool materials_load(const char *obj_path, const obj_model *model, material_libra
         }
     }
 
+    // every image once: textures by path, normal maps by path, kind and multiplier
+    struct loaded_t {
+        std::string path;
+        bool normal_map;
+        bool forced_normal_map;
+        float multiplier;
+        int image;
+    };
+    std::vector<loaded_t> loaded;
+
+    // the index in library->images of the file, as a texture or turned into a normal map, -1 when it can't be read
+    const auto load_texture = [&](const std::string &directory, const std::string &file, const char *material_name, const bool normal_map,
+                                  const bool forced_normal_map, const float multiplier) {
+        const std::string path = locate(directory, file);
+        if (path.empty()) {
+            warnings->push_back(std::string(normal_map ? "bump map " : "texture ") + file + " of material " + material_name + " not found");
+            return -1;
+        }
+        for (const loaded_t &l : loaded) {
+            if (l.path == path && l.normal_map == normal_map &&
+                (!normal_map || (l.forced_normal_map == forced_normal_map && std::memcmp(&l.multiplier, &multiplier, sizeof(float)) == 0))) {
+                return l.image;
+            }
+        }
+
+        image_t image;
+        std::string error;
+        int index = -1;
+        if (!image_load(path.c_str(), &image, &error)) {
+            warnings->push_back(std::string(normal_map ? "bump map " : "texture ") + path + ": " + error);
+        } else {
+            if (normal_map) {
+                image = !forced_normal_map && image_is_gray(image) ? normal_map_from_heights(image, multiplier)
+                                                                   : normal_map_from_normals(image, multiplier);
+            }
+            index = static_cast<int>(library->images.size());
+            library->images.push_back(std::move(image));
+            library->image_paths.push_back(path);
+        }
+        // a broken file gets its warning only once too
+        loaded.push_back({path, normal_map, forced_normal_map, multiplier, index});
+        return index;
+    };
+
     for (size_t i = 0; i < model->material_name_count; ++i) {
         const char *name = model->material_names[i];
         const parsed_t *source = nullptr;
@@ -229,32 +304,20 @@ bool materials_load(const char *obj_path, const obj_model *model, material_libra
         }
 
         material_t &material = library->materials[i];
-        material.diffuse = source->material.diffuse;
-        material.uv_scale = source->material.uv_scale;
-        material.uv_offset = source->material.uv_offset;
-        if (source->material.diffuse_map.empty()) continue;
+        const mtl_material_t &mtl = source->material;
+        material.diffuse = mtl.diffuse;
+        material.uv_scale = mtl.uv_scale;
+        material.uv_offset = mtl.uv_offset;
+        if (!mtl.diffuse_map.empty()) material.image = load_texture(source->directory, mtl.diffuse_map, name, false, false, 1.0f);
 
-        const std::string path = locate(source->directory, source->material.diffuse_map);
-        if (path.empty()) {
-            warnings->push_back("texture " + source->material.diffuse_map + " of material " + name + " not found");
-            continue;
+        if (mtl.bump_map.empty()) continue;
+        if (mtl.diffuse_map.empty()) {
+            material.uv_scale = mtl.bump_uv_scale;
+            material.uv_offset = mtl.bump_uv_offset;
+        } else if (!same_transform(mtl.uv_scale, mtl.bump_uv_scale) || !same_transform(mtl.uv_offset, mtl.bump_uv_offset)) {
+            warnings->push_back(std::string("the bump map of material ") + name + " has other -s or -o options than its map_Kd, it uses those of map_Kd");
         }
-
-        // load every image once
-        for (size_t k = 0; k < library->image_paths.size(); ++k) {
-            if (library->image_paths[k] == path) material.image = static_cast<int>(k);
-        }
-        if (material.image >= 0) continue;
-
-        image_t image;
-        std::string error;
-        if (!image_load(path.c_str(), &image, &error)) {
-            warnings->push_back("texture " + path + ": " + error);
-            continue;
-        }
-        material.image = static_cast<int>(library->images.size());
-        library->images.push_back(std::move(image));
-        library->image_paths.push_back(path);
+        material.normal_image = load_texture(source->directory, mtl.bump_map, name, true, mtl.bump_is_normal_map, mtl.bump_multiplier);
     }
 
     return true;
