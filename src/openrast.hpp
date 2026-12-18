@@ -21,6 +21,7 @@
 #include "rasterizer/colors.h"
 #include "render/camera.hpp"
 #include "render/lighting.hpp"
+#include "render/normal_map.hpp"
 #include "render/material.hpp"
 #include "render/mesh.hpp"
 #include "render/renderer.hpp"

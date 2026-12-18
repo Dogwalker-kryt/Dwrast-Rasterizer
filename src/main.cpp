@@ -37,6 +37,7 @@ void print_usage() {
         "  -h, -height <px>   framebuffer height (default %d)\n"
         "  -shade <mode>      flat, smooth or normals (default smooth)\n"
         "  -filter <mode>     texture filter: nearest, bilinear or trilinear (default trilinear)\n"
+        "  -normalmaps <on|off>  the normal and bump maps of the materials, in smooth shading (default on)\n"
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
         "  -msaa <1|4>        samples per pixel, 4 smooths the edges (default 1)\n"
         "  -lights <preset>   camera (one light moving with the camera), sun or studio (three colored lights)\n"
@@ -57,7 +58,7 @@ void print_usage() {
         "  c          back face culling                r   reset camera\n"
         "  t          next texture filter              a   msaa (smooth edges) on / off\n"
         "  l          next lights                      s   shadows on / off\n"
-        "  f          floor on / off\n"
+        "  f          floor on / off                   n   normal maps on / off\n"
         "  q, esc     quit\n"
         "\n",
         WIDTH, HEIGHT);
@@ -163,6 +164,14 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
                 return false;
             }
             ++i;
+        } else if (is("-normalmaps")) {
+            if (!need_value("on or off")) return false;
+            if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
+                log_error(ANSI_BOLD "-normalmaps" ANSI_RESET " needs " ANSI_BOLD "on" ANSI_RESET " or " ANSI_BOLD "off" ANSI_RESET ", got " ANSI_BOLD "%s" ANSI_RESET, value);
+                return false;
+            }
+            state->settings.normal_maps = strcmp(value, "on") == 0;
+            ++i;
         } else if (is("-msaa")) {
             unsigned long samples = 0;
             if (!need_value("1 or 4")) return false;
@@ -261,11 +270,13 @@ int run(application_t *state, const int argc, char **argv) {
 
     if (state->has_model) {
         state->renderer = std::make_unique<renderer_t>(state->threads);
-        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s" ANSI_GRAY " · msaa " ANSI_RESET "%s"
+        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s%s%s" ANSI_GRAY " · msaa " ANSI_RESET "%s"
                  ANSI_GRAY " · lights " ANSI_RESET "%s" ANSI_GRAY " · shadows " ANSI_RESET "%s%s",
                  shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
                  state->mesh.textured() ? ANSI_GRAY " · texture filter " ANSI_RESET : "",
                  state->mesh.textured() ? texture_filter_name(state->settings.filter) : "",
+                 state->mesh.normal_mapped() ? ANSI_GRAY " · normal maps " ANSI_RESET : "",
+                 state->mesh.normal_mapped() ? (state->settings.normal_maps ? "on" : "off") : "",
                  state->settings.msaa == 4 ? "4x" : "off", lighting_preset_name(state->lights), state->shadows ? "on" : "off",
                  state->show_floor ? ANSI_GRAY " · floor" ANSI_RESET : "");
         log_info("threads       " ANSI_BOLD "%u" ANSI_RESET "%s", state->renderer->threads(),

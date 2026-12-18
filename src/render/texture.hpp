@@ -45,3 +45,9 @@ texture_t texture_build(const image_t &image);
  * @brief 1 x 1 white, for triangles without a texture in a textured mesh
  */
 texture_t texture_white();
+
+/**
+ * @brief 1 x 1 flat normal map (128, 128, 255), for triangles without a normal map in a mesh with normal maps:
+ *        it leaves their normals exactly as they are
+ */
+texture_t texture_flat_normal();

@@ -1,6 +1,7 @@
 /**
  * @file
- * @brief mesh_build(): triangulation, consistent winding, normals with a crease angle, vertex deduplication, materials and textures
+ * @brief mesh_build(): triangulation, consistent winding, normals with a crease angle, vertex deduplication, materials,
+ *        textures and tangents for normal maps
  */
 
 #include "mesh.hpp"
@@ -170,6 +171,44 @@ size_t orient_consistently(const obj_model *model, std::vector<corner_t> &corner
 }
 
 /**
+ * @brief the direction in which u grows on a triangle, and its handedness
+ * @param uv in image space (v down)
+ * @param face_normal unit, wound like the triangle
+ * @param handedness +1 when up in the image (-v) is on the left of the tangent seen from the front, the usual case,
+ *        -1 for a mirrored texture
+ * @return the tangent scaled to the triangle's area, (0, 0, 0) when the texture coordinates don't span an area
+ */
+vec3f_t triangle_tangent(const vec3f_t p[3], const vec2f_t uv[3], const vec3f_t face_normal, float *handedness) {
+    const vec3f_t e1 = sub(p[1], p[0]);
+    const vec3f_t e2 = sub(p[2], p[0]);
+    const float du1 = uv[1].x - uv[0].x;
+    const float dv1 = uv[1].y - uv[0].y;
+    const float du2 = uv[2].x - uv[0].x;
+    const float dv2 = uv[2].y - uv[0].y;
+    const float det = du1 * dv2 - du2 * dv1;
+    *handedness = 1.0f;
+    if (!(std::fabs(det) > 0.0f) || !std::isfinite(det)) return {0.0f, 0.0f, 0.0f};
+
+    // dp/du and dp/dv from e1 = dp/du * du1 + dp/dv * dv1 and the same for e2
+    const vec3f_t tangent = scale(sub(scale(e1, dv2), scale(e2, dv1)), 1.0f / det);
+    const vec3f_t down = scale(sub(scale(e2, du1), scale(e1, du2)), 1.0f / det);
+    if (dot(cross(face_normal, tangent), down) > 0.0f) *handedness = -1.0f;
+
+    const float area = std::sqrt(dot(cross(e1, e2), cross(e1, e2)));
+    const vec3f_t unit = normalized_or_zero(tangent);
+    return std::isfinite(area) ? scale(unit, area) : vec3f_t{0.0f, 0.0f, 0.0f};
+}
+
+/**
+ * @brief some direction at right angles to n, for vertices whose texture coordinates give none
+ */
+vec3f_t any_perpendicular(const vec3f_t n) {
+    const vec3f_t axis = std::fabs(n.x) < 0.9f ? vec3f_t{1.0f, 0.0f, 0.0f} : vec3f_t{0.0f, 1.0f, 0.0f};
+    const vec3f_t t = normalized_or_zero(cross(axis, n));
+    return dot(t, t) > 0.0f ? t : vec3f_t{1.0f, 0.0f, 0.0f};
+}
+
+/**
  * @return true when every edge is shared by exactly two triangles that run along it in opposite directions and
  *         the front faces point out (the enclosed volume is positive)
  */
@@ -231,13 +270,19 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
         return image >= 0 && static_cast<size_t>(image) < library->images.size() ? image : -1;
     };
 
-    // textures only when at least one triangle has one, otherwise the mesh renders without
+    const auto normal_map_of = [library](const uint32_t material) {
+        if (material == NONE) return -1;
+        const int image = library->materials[material].normal_image;
+        return image >= 0 && static_cast<size_t>(image) < library->images.size() ? image : -1;
+    };
+
+    // textures only when at least one triangle has one or a normal map, otherwise the mesh renders without.
+    // tangents only with a normal map
     bool textured = false;
+    bool normal_mapped = false;
     for (const uint32_t m : triangle_materials) {
-        if (image_of(m) >= 0) {
-            textured = true;
-            break;
-        }
+        if (image_of(m) >= 0) textured = true;
+        if (normal_map_of(m) >= 0) textured = normal_mapped = true;
     }
 
     const size_t triangle_count = corners.size() / 3;
@@ -301,10 +346,33 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
 
     mesh->closed = closed_and_outward(model, corners, inc);
 
-    // merge corners with the same position, normal, uv and material, every position keeps a chain of its render vertices
+    // obj has v going up, images are stored from the top row down
+    std::vector<vec2f_t> corner_uvs(textured ? corners.size() : 0, vec2f_t{0.0f, 0.0f});
+    if (textured) {
+        for (size_t i = 0; i < corners.size(); ++i) {
+            const uint32_t material = triangle_materials[i / 3];
+            if (corners[i].vt == OBJ_IDX_NONE || (image_of(material) < 0 && normal_map_of(material) < 0)) continue;
+            const material_t &m = library->materials[material];
+            const vec2f_t t = model->texcoords[corners[i].vt];
+            corner_uvs[i] = {t.x * m.uv_scale.x + m.uv_offset.x, 1.0f - (t.y * m.uv_scale.y + m.uv_offset.y)};
+        }
+    }
+
+    // with normal maps: the tangent of every triangle, weighted by its area, and its handedness. a mirrored
+    // texture has the other handedness, its vertices can't be shared with the rest
+    std::vector<vec3f_t> triangle_tangents(normal_mapped ? triangle_count : 0);
+    std::vector<float> handedness(normal_mapped ? triangle_count : 0, 1.0f);
+    for (size_t t = 0; t < triangle_tangents.size(); ++t) {
+        const vec3f_t p[3] = {model_position(model, corners[t * 3].v), model_position(model, corners[t * 3 + 1].v),
+                              model_position(model, corners[t * 3 + 2].v)};
+        triangle_tangents[t] = triangle_tangent(p, &corner_uvs[t * 3], mesh->face_normals[t], &handedness[t]);
+    }
+
+    // merge corners with the same position, normal, uv, material and handedness, every position keeps a chain of its render vertices
     std::vector<uint32_t> chain_head(position_count, NONE);
     std::vector<uint32_t> chain_next;
     std::vector<uint32_t> vertex_materials;
+    std::vector<float> vertex_handedness;
 
     mesh->indexes.reserve(corners.size());
     mesh->positions.reserve(position_count);
@@ -319,17 +387,12 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
         const vec3f_t n = corner_normals[i];
         const uint32_t material = triangle_materials[i / 3];
         const material_t *m = material != NONE ? &library->materials[material] : nullptr;
-
-        // obj has v going up, images are stored from the top row down
-        vec2f_t uv = {0.0f, 0.0f};
-        if (textured && image_of(material) >= 0 && c.vt != OBJ_IDX_NONE) {
-            const vec2f_t t = model->texcoords[c.vt];
-            uv = {t.x * m->uv_scale.x + m->uv_offset.x, 1.0f - (t.y * m->uv_scale.y + m->uv_offset.y)};
-        }
+        const vec2f_t uv = textured ? corner_uvs[i] : vec2f_t{0.0f, 0.0f};
+        const float hand = normal_mapped ? handedness[i / 3] : 1.0f;
 
         uint32_t found = chain_head[c.v];
         while (found != NONE && !(same_bits(mesh->normals[found], n) && vertex_materials[found] == material &&
-                                  (!textured || same_bits(mesh->uvs[found], uv)))) {
+                                  (!textured || same_bits(mesh->uvs[found], uv)) && (!normal_mapped || vertex_handedness[found] == hand))) {
             found = chain_next[found];
         }
 
@@ -341,6 +404,7 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
             mesh->colors.push_back(multiply(color_to_rgb(model->vertices[c.v].color), diffuse));
             if (textured) mesh->uvs.push_back(uv);
             vertex_materials.push_back(material);
+            if (normal_mapped) vertex_handedness.push_back(hand);
             chain_next.push_back(chain_head[c.v]);
             chain_head[c.v] = found;
         }
@@ -355,6 +419,28 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
 
         mesh->triangle_textures.resize(triangle_count);
         for (size_t t = 0; t < triangle_count; ++t) mesh->triangle_textures[t] = static_cast<uint32_t>(image_of(triangle_materials[t]) + 1);
+    }
+
+    if (normal_mapped) {
+        // the flat normal map last, for the triangles without one
+        mesh->textures.push_back(texture_flat_normal());
+        const uint32_t flat = static_cast<uint32_t>(mesh->textures.size() - 1);
+        mesh->triangle_normal_maps.resize(triangle_count);
+        for (size_t t = 0; t < triangle_count; ++t) {
+            const int image = normal_map_of(triangle_materials[t]);
+            mesh->triangle_normal_maps[t] = image >= 0 ? static_cast<uint32_t>(image + 1) : flat;
+        }
+
+        // the tangents of the triangles around every vertex, at right angles to its normal
+        std::vector<vec3f_t> sums(mesh->positions.size(), vec3f_t{0.0f, 0.0f, 0.0f});
+        for (size_t i = 0; i < mesh->indexes.size(); ++i) sums[mesh->indexes[i]] = add(sums[mesh->indexes[i]], triangle_tangents[i / 3]);
+        mesh->tangents.resize(mesh->positions.size());
+        for (size_t v = 0; v < mesh->positions.size(); ++v) {
+            const vec3f_t n = mesh->normals[v];
+            vec3f_t t = normalized_or_zero(sub(sums[v], scale(n, dot(n, sums[v]))));
+            if (dot(t, t) == 0.0f) t = any_perpendicular(n);
+            mesh->tangents[v] = {t.x, t.y, t.z, vertex_handedness[v]};
+        }
     }
 
     mesh->face_colors.resize(triangle_count);

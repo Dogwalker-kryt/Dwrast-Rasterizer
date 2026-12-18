@@ -16,7 +16,7 @@
 /**
  * @brief indexed triangle mesh ready for rendering, built once from an obj_model
  * @note every render vertex is a unique (position, normal, uv, material) combination, so vertices on hard edges,
- *       texture seams and material borders get split
+ *       texture seams and material borders get split. with normal maps also where the texture is mirrored
  * @note triangles are wound so their geometric normal agrees with the vertex normals,
  *       counter clockwise = front side, which makes back face culling work for any closed model
  */
@@ -26,11 +26,18 @@ struct mesh_t {
     std::vector<vec3f_t> colors;        // per vertex, rgb in [0, 1], vertex color times the material color
     std::vector<uint32_t> indexes;      // 3 per triangle
 
-    // only when a material has a texture: uv per vertex in image space ((0, 0) top left, (1, 1) bottom right,
-    // repeating outside), a texture per triangle, textures[0] is plain white for triangles without one
+    // only when a material has a texture or a normal map: uv per vertex in image space ((0, 0) top left, (1, 1)
+    // bottom right, repeating outside), a texture per triangle, textures[0] is plain white for triangles without one
     std::vector<vec2f_t> uvs;
     std::vector<uint32_t> triangle_textures;
     std::vector<texture_t> textures;
+
+    // only when a material has a normal map: per vertex the direction in which u grows (x, y, z, unit length and
+    // at right angles to the normal, model space) and in w the handedness, +1 or -1: the image's up (where v of
+    // the obj file grows) is w * cross(normal, tangent). per triangle the index of its normal map in textures,
+    // triangles without one get a flat normal map (see normal_map.hpp)
+    std::vector<vec4f_t> tangents;
+    std::vector<uint32_t> triangle_normal_maps;
 
     std::vector<vec3f_t> face_normals;  // per triangle, unit length, (0, 0, 0) for degenerate triangles
     std::vector<vec3f_t> face_colors;   // per triangle, average of its corners
@@ -48,11 +55,13 @@ struct mesh_t {
     size_t triangle_count() const { return indexes.size() / 3; }
     size_t vertex_count() const { return positions.size(); }
     bool textured() const { return !textures.empty(); }
+    bool normal_mapped() const { return !tangents.empty(); }
 };
 
 /**
  * @brief fan triangulates the faces, picks a normal for every corner and merges equal corners into shared vertices
- * @param library materials of the model from materials_load(), can be null
+ * @param library materials of the model from materials_load(), can be null. textures and normal maps come from its
+ *        images
  * @param crease_angle radians, corners without a vn from the file average the normals of the faces around them
  *        that are within this angle of their own face, so a cube keeps hard edges and a sphere gets smooth
  * @return false when out of memory

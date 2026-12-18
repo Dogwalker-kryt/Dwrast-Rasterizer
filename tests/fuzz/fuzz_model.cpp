@@ -1,12 +1,13 @@
 /**
  * libFuzzer target: a flag byte, obj text, a NUL byte, mtl text. The model goes through mesh_build() and gets
  * rendered into a small framebuffer with 2 threads, the flags pick the shading, culling, filter, camera, lights and
- * shadows.
+ * shadows. Bump maps of the mtl text become normal maps made from the checkerboard, as heights or as normals.
  * Build and run with `make fuzz`, see the README.
  */
 #include "../../src/render/camera.hpp"
 #include "../../src/render/material.hpp"
 #include "../../src/render/mesh.hpp"
+#include "../../src/render/normal_map.hpp"
 #include "../../src/render/renderer.hpp"
 #include "../../src/render/shadow_map.hpp"
 #include <cmath>
@@ -38,6 +39,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     for (uint32_t i = 0; i < 12; ++i) checker.pixels.push_back(i % 2 ? 0xFFFFFFFFu : 0xFF203040u);
     library.images.push_back(checker);
     library.image_paths.push_back("checker");
+    // the checkerboard as heights and as normals, with the multiplier of the first bump statement
+    float multiplier = 1.0f;
+    for (const mtl_material_t &p : parsed_mtl) {
+        if (!p.bump_map.empty()) {
+            multiplier = p.bump_multiplier;
+            break;
+        }
+    }
+    library.images.push_back(normal_map_from_heights(checker, multiplier));
+    library.images.push_back(normal_map_from_normals(checker, multiplier));
+    library.image_paths.push_back("checker heights");
+    library.image_paths.push_back("checker normals");
     for (size_t i = 0; i < model.material_name_count; ++i) {
         material_t m;
         if (!parsed_mtl.empty()) {
@@ -46,6 +59,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             m.uv_scale = p.uv_scale;
             m.uv_offset = p.uv_offset;
             if (!p.diffuse_map.empty()) m.image = 0;
+            if (!p.bump_map.empty()) m.normal_image = p.bump_is_normal_map ? 2 : 1;
         }
         library.materials.push_back(m);
     }

@@ -51,6 +51,7 @@ set(OPENRAST_CORE_SOURCES
     src/obj_parser/obj_parser.c
     src/render/mesh.cpp
     src/render/lighting.cpp
+    src/render/normal_map.cpp
     src/render/renderer.cpp
     src/render/renderer_textured.cpp
     src/render/renderer_textured_shadows.cpp
@@ -110,6 +111,7 @@ if(OPENRAST_BUILD_TESTS)
         tests/test_image.cpp
         tests/test_texture.cpp
         tests/test_lighting.cpp
+        tests/test_normal_map.cpp
     )
     target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
     target_link_libraries(openrast_tests PRIVATE openrast::core)

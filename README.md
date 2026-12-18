@@ -24,6 +24,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Lights and shadows**: ambient light and up to 4 directional lights, each with its own diffuse and specular color, fixed in the world or moving with the camera; presets `camera`, `sun` and `studio` (`-lights`). One light can cast shadows (`-shadows`): the renderer draws the depth seen from the light into a shadow map with the same rasterizer, and every pixel looks it up with 2 × 2 bilinear filtering (percentage-closer filtering). An offset along the normal keeps surfaces from shadowing themselves (no shadow acne). `-floor` puts a floor under the model to catch them.
 - **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
+- **Normal maps**: `norm`, `map_Bump` and `bump` with `-bm`, in tangent space (green points up, as in Blender and OpenGL). Gray bump maps hold heights and get turned into normal maps when they are loaded. Tangents per vertex come from the texture coordinates; vertices where a texture is mirrored are kept apart, so mirrored halves light correctly. A flat normal map changes no pixel.
 - Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any whole-number chroma subsampling, CMYK; pixels identical to libjpeg-turbo; AVX2 inverse DCT and color conversion, a 12 MP photo takes about 70 ms on one core)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded. Small meshes drawn one call each, like the objects of a scene, stay cheap: such a call skips the empty tiles and doesn't wake the other threads.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
@@ -31,7 +32,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling, texture filtering and MSAA live
 - Headless benchmark mode and PPM (P6) output
 - **Usable as a library** (`openrast::core`): one header, `add_subdirectory()`/`FetchContent`, `find_package(openrast)` or pkg-config; see [Use as a library](#use-as-a-library)
-- Unit tests for watertightness (per pixel and per MSAA sample), interpolation, mesh building, clipping, multithreaded determinism, MSAA, lights, shadows, image decoding, texture sampling and materials
+- Unit tests for watertightness (per pixel and per MSAA sample), interpolation, mesh building, clipping, multithreaded determinism, MSAA, lights, shadows, normal maps, image decoding, texture sampling and materials
 
 ## Gallery
 
@@ -51,11 +52,15 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 
 <p align="center"><img src="docs/media/shadows.gif" alt="The knot standing on a gray floor, lit by a sun from above; its shadow lies on the floor and the upper tubes shadow the lower ones while the camera circles around"></p>
 
+**Normal maps** (`-normalmaps on|off`, key `n`): the generated bumpy torus without and with them, lit by the sun while the camera circles. The tiles come from a gray height map, the rivets from an RGB normal map; the geometry is the same smooth torus in both.
+
+<p align="center"><img src="docs/media/normalmaps.gif" alt="Two copies of a torus with terracotta tiles on one half and steel rivets on the other. On the left the surface is smooth, on the right the tiles have beveled edges and the rivets bulge out, catching the sunlight as the camera circles"></p>
+
 `make media` renders all of these with `build/openrast` (`scripts/make_readme_media.sh` and `scripts/make_bench_chart.py`).
 
 ## Current limitations
 
-JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color and texture are used: no specular or normal maps and no transparency. Shadows come from one directional light and have hard edges, softened only over about a texel of the map. Only one model can be shown at a time (in the viewer with an optional floor). The build needs an AVX2/FMA CPU, the window needs GTK4. The rasterizer is still being developed, so output and performance may change.
+JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are not supported. Of a material only the diffuse color, the texture and the bump or normal map are used: no specular maps and no transparency. Shadows come from one directional light and have hard edges, softened only over about a texel of the map. Only one model can be shown at a time (in the viewer with an optional floor). The build needs an AVX2/FMA CPU, the window needs GTK4. The rasterizer is still being developed, so output and performance may change.
 
 ## Build requirements
 
@@ -102,7 +107,7 @@ Useful `make` targets:
 | `make gtk` | Open the real-time preview of `MODEL` with the depth buffer. |
 | `make bench` | Run the headless benchmark on `MODEL`. |
 | `make test` | Build and run the unit tests (`build/openrast_tests`). |
-| `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus and a checkerboard plane) into `models/`. |
+| `make models` | Generate the test models (torus, cube, 100k and 400k triangle knots, a textured torus, a checkerboard plane and a torus with normal maps) into `models/`. |
 | `make asan` | Build with AddressSanitizer and UBSan into `build-asan/`. |
 | `make fuzz` | Build the libFuzzer targets with Clang into `build-fuzz/` and run one (`FUZZER=image` or `model`, `FUZZ_TIME` seconds). |
 | `make compare` | Render the test models with OpenRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
@@ -201,6 +206,7 @@ The model spins until you drag it. The window title shows the shading mode, the 
 | `c` | Toggle back-face culling |
 | `t` | Next texture filter (nearest, bilinear, trilinear) |
 | `a` | Toggle 4× MSAA (smooth edges) |
+| `n` | Toggle normal maps |
 | `l` | Next lights (camera, sun, studio) |
 | `s` | Toggle shadows |
 | `f` | Toggle the floor |
@@ -235,6 +241,7 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-filter <mode>` | — | Texture filter: `nearest`, `bilinear` or `trilinear` (default `trilinear`). |
 | `-cull` | — | Skip triangles facing away. Faster, but only correct for closed models. |
 | `-msaa <samples>` | — | `1` or `4` samples per pixel; 4 smooths the edges (default 1). |
+| `-normalmaps <on\|off>` | — | Use the bump and normal maps of the materials in smooth shading (default `on`). |
 | `-lights <preset>` | — | `camera` (one light that moves with the camera, the default), `sun` (one white light high up in the world) or `studio` (a warm key, a cool fill and a rim light). |
 | `-shadows` | — | The first light casts shadows, in flat and smooth shading. |
 | `-floor` | — | A floor under the model that catches the shadows. |
@@ -268,6 +275,8 @@ Many small meshes in separate `render_mesh()` calls cost about 12 µs per call f
 With `-msaa 4` a frame takes about 1.4 to 1.7 times as long (measured at 1280 × 720 on 4 cores of a cloud VM, the three models above): every sample is depth tested and stored, but shaded only once per pixel, tiles nothing is drawn into never touch their samples, and blocks of 8 × 8 pixels that lie entirely inside or outside a triangle skip the per-sample edge tests.
 
 Shadows add about 3 ms to a frame of the 102k triangle knot and about 2 ms to the textured torus on a floor (1280 × 720, 4 cores of the same VM, 5.7 → 8.9 ms and 3.6 → 5.4 ms): the shadow map (1024 × 1024 for this view) is drawn from the light every frame, depth only, and every pixel reads 4 of its texels. The map skips the back faces of closed models, which never cast a shadow of their own. Several colored lights cost more per pixel than the default single white light, which has its own fast path: with the three lights of `studio` a frame of the knot takes about 1.3 to 1.4 times as long, of the textured torus about 1.2 times.
+
+A normal map costs about as much as a second texture: every pixel samples it with the same filter. The bumpy torus at 1280 × 720 takes 11.0 instead of 6.4 ms on one core and 3.9 instead of 2.8 ms on 4 cores.
 
 ### Compared with Mesa llvmpipe
 
@@ -310,7 +319,7 @@ For textures they check the per-pixel derivatives against finite differences, mi
 
 ### Fuzzing
 
-Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling and MSAA, from near and far, with every lighting preset and with shadow maps of odd sizes. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
+Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling and MSAA, from near and far, with every lighting preset, with shadow maps of odd sizes and with bump maps read as heights and as normals. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
 
 ```sh
 make fuzz FUZZER=model FUZZ_TIME=600
@@ -347,6 +356,7 @@ tests/
 ├── test_image.cpp                  # Image decoder tests
 ├── test_texture.cpp                # Texture, sampler and material tests
 ├── test_lighting.cpp               # Lights and shadow tests
+├── test_normal_map.cpp             # Normal map tests: mtl, height maps, tangents, shading
 ├── fuzz/                           # libFuzzer targets (make fuzz) and their seeds
 └── data/                           # Test images and materials
 src/
@@ -363,6 +373,7 @@ src/
 │   ├── texture_sample.hpp          # AVX2 nearest, bilinear and trilinear sampling
 │   ├── camera.hpp                  # Orbit camera, view and projection matrices
 │   ├── lighting.*                  # Lights, ambient light and the lighting presets
+│   ├── normal_map.*                # Bump and normal maps into the normal maps the shaders read
 │   ├── shadow_map.*                # Shadow maps: aiming one at the scene
 │   ├── shading.hpp                 # Lights in view space, shadow lookups and the per-pixel shaders
 │   ├── renderer.*                  # renderer_t: setting up a frame, picking the shader
@@ -380,7 +391,7 @@ src/
 
 ## Development direction
 
-Possible next steps: normal maps and transparency, anisotropic texture filtering, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
+Possible next steps: transparency, anisotropic texture filtering, loading more than one model, and runtime CPU-feature dispatch for portable binaries. These are ideas for future work, not features available in the current build.
 
 ## Contributing
 

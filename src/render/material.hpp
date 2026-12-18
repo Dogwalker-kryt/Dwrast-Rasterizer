@@ -19,6 +19,14 @@ struct mtl_material_t {
     std::string diffuse_map;              // map_Kd file name as written, / instead of \, empty = none
     vec2f_t uv_scale = {1.0f, 1.0f};      // map_Kd -s
     vec2f_t uv_offset = {0.0f, 0.0f};     // map_Kd -o
+
+    // bump, map_Bump (any case) or norm: file name as written, / instead of \, empty = none. norm is always a
+    // normal map, the others are one unless the image is gray, then it holds heights (see image_is_gray())
+    std::string bump_map;
+    bool bump_is_normal_map = false;      // it came from norm
+    float bump_multiplier = 1.0f;         // -bm
+    vec2f_t bump_uv_scale = {1.0f, 1.0f}; // -s of the bump map
+    vec2f_t bump_uv_offset = {0.0f, 0.0f}; // -o of the bump map
 };
 
 /**
@@ -32,6 +40,11 @@ std::vector<mtl_material_t> mtl_parse(const std::string &text);
 struct material_t {
     vec3f_t diffuse = {1.0f, 1.0f, 1.0f};
     int image = -1; // index into material_library_t::images, -1 = no texture
+    // index into material_library_t::images of a tangent space normal map as normal_map.hpp describes it,
+    // -1 = none. materials_load() makes it from the bump map
+    int normal_image = -1;
+    // of the texture coordinates, for the texture and the normal map: those of map_Kd, or of the bump map when
+    // there is no map_Kd
     vec2f_t uv_scale = {1.0f, 1.0f};
     vec2f_t uv_offset = {0.0f, 0.0f};
 };
@@ -41,8 +54,8 @@ struct material_t {
  */
 struct material_library_t {
     std::vector<material_t> materials;
-    std::vector<image_t> images;           // every texture once, even when several materials use it
-    std::vector<std::string> image_paths;  // where images[i] came from
+    std::vector<image_t> images;           // every texture and normal map once, even when several materials use it
+    std::vector<std::string> image_paths;  // the file images[i] came from
 };
 
 /**
@@ -53,7 +66,10 @@ std::string find_file(const std::string &path);
 
 /**
  * @brief reads the mtllib files of model and the textures they use, relative to the directory of obj_path
- * @param warnings missing or broken files, the materials affected fall back to white without texture
+ * @note bump maps become normal maps: gray ones with normal_map_from_heights(), the others and those of norm
+ *       statements with normal_map_from_normals()
+ * @param warnings missing or broken files, the materials affected fall back to white without texture (or without
+ *        normal map)
  * @return false only when out of memory
  */
 bool materials_load(const char *obj_path, const obj_model *model, material_library_t *library, std::vector<std::string> *warnings);

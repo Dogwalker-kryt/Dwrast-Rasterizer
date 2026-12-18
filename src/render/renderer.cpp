@@ -172,6 +172,7 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
     frame.half_width = static_cast<float>(fb->width) * 0.5f;
     frame.half_height = static_cast<float>(fb->height) * 0.5f;
     frame.cull_backfaces = settings->cull_backfaces;
+    frame.tangents = mesh->normal_mapped() && settings->normal_maps && settings->shade == SHADE_SMOOTH;
 
     // shadows need a map something was drawn into, and a light that is used
     const shadow_map_t *map = settings->shadows;
@@ -232,7 +233,7 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
     if (mesh->textured() && lit_mode) {
         // textures come out of the sampler from 0 to 255, the base color takes the / 255
         const textured_draw_t textured = {state_.get(), &frame, &grid, tiled, clear_color, samples,
-                                          settings->shade == SHADE_SMOOTH, !mesh->uniform_color, settings->filter,
+                                          settings->shade == SHADE_SMOOTH, frame.tangents, !mesh->uniform_color, settings->filter,
                                           _mm256_set1_ps(uniform_rgb.x / 255.0f), _mm256_set1_ps(uniform_rgb.y / 255.0f),
                                           _mm256_set1_ps(uniform_rgb.z / 255.0f), &light8};
         if (frame.shadows) {

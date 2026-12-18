@@ -63,3 +63,4 @@ inline bool load_obj_text(const char *text, obj_model *model) {
 void run_image_tests();
 void run_texture_tests();
 void run_lighting_tests();
+void run_normal_map_tests();

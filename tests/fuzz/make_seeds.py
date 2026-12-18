@@ -24,7 +24,8 @@ SMALL_MODELS = [
     b"usemtl a\nf 1/1/1 2/2/1 3/3/1 4/1/1\nusemtl b\nf -1 -2 -3\nf 1//1 3//1 4//1\n",
     b"v 0 0 3e38\nv 1 -3e38 0\nv 3e38 1 0\nv 0 0 -0.001\nf 1 2 3 4\nf 4 3 2\n",
 ]
-SMALL_MTL = b"newmtl a\nKd 1 0 0\nmap_Kd -s 2 2 1 -o 0.5 0 0 x.png\nnewmtl b\nKd 0.2 1 1\n"
+SMALL_MTL = (b"newmtl a\nKd 1 0 0\nmap_Kd -s 2 2 1 -o 0.5 0 0 x.png\nbump -bm 2.5 h.png\n"
+             b"newmtl b\nKd 0.2 1 1\nnorm n.png\n")
 
 
 def main():

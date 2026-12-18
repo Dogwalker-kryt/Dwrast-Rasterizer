@@ -32,8 +32,11 @@ gboolean quit_on_signal(gpointer data) {
 void set_title(application_t *state, const char *status) {
     char title[256];
     if (state->has_model) {
-        char filter[48] = "";
-        if (state->mesh.textured()) snprintf(filter, sizeof(filter), "  ·  %s", texture_filter_name(state->settings.filter));
+        char filter[64] = "";
+        if (state->mesh.textured()) {
+            snprintf(filter, sizeof(filter), "  ·  %s%s", texture_filter_name(state->settings.filter),
+                     state->mesh.normal_mapped() && !state->settings.normal_maps ? ", no normal maps" : "");
+        }
         snprintf(title, sizeof(title), "OpenRast  ·  %s%s  ·  culling %s  ·  msaa %s  ·  %s lights%s  ·  %s  ·  %zu tris",
                  shade_mode_name(state->settings.shade), filter, state->settings.cull_backfaces ? "on" : "off",
                  state->settings.msaa == 4 ? "4x" : "off", lighting_preset_name(state->lights), state->shadows ? ", shadows" : "",
@@ -183,6 +186,12 @@ gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierT
         case GDK_KEY_s:
             state->shadows = !state->shadows;
             log_gtk("shadows " ANSI_BOLD "%s" ANSI_RESET, state->shadows ? "on" : "off");
+            break;
+
+        case GDK_KEY_n:
+            state->settings.normal_maps = !state->settings.normal_maps;
+            log_gtk("normal maps " ANSI_BOLD "%s" ANSI_RESET "%s", state->settings.normal_maps ? "on" : "off",
+                    state->mesh.normal_mapped() ? "" : ANSI_GRAY " (the model has none)" ANSI_RESET);
             break;
 
         case GDK_KEY_f:
