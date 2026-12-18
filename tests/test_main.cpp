@@ -937,6 +937,73 @@ static void test_msaa_several_calls() {
     }
 }
 
+/**
+ * @brief many small meshes, one render_mesh() call each, like the objects of a game: small calls get drawn on the
+ *        calling thread and only the tiles they reach get looked at, the image still has to be the same with any
+ *        number of threads. some cubes stick out of the screen or reach behind the camera
+ */
+static void test_small_calls() {
+    const mesh_t cube = build_mesh_from_text(std::string(CUBE_POSITIONS) + "f 1 2 4 3\nf 5 7 8 6\nf 1 5 6 2\nf 3 4 8 7\nf 1 3 7 5\nf 2 6 8 4\n", "small cube");
+    const color_t background = 0xFF203040u;
+    camera_t camera;
+    camera.distance = 9.0f;
+    camera.yaw = 0.3f;
+    camera.pitch = 0.4f;
+
+    std::vector<mat4f_t> placements;
+    for (int i = 0; i < 70; ++i) {
+        mat4f_t m = mat4f_identity();
+        const float scale = i % 7 == 0 ? 1.5f : 0.3f;
+        m.m[0][0] = m.m[1][1] = m.m[2][2] = scale;
+        m.m[0][3] = (i % 10) * 1.4f - 6.3f;
+        m.m[1][3] = (i / 10) * 1.2f - 4.0f;
+        m.m[2][3] = i % 9 == 0 ? 7.5f : -0.5f * (i % 5); // these reach behind the near plane
+        placements.push_back(m);
+    }
+
+    renderer_t single(1);
+    renderer_t three(3);
+    renderer_t all(0);
+    int mismatched = 0;
+    int cases = 0;
+    for (const auto &size : {std::pair<uint32_t, uint32_t>{333, 217}, {1100, 1000}}) {
+        const size_t pixels = static_cast<size_t>(size.first) * size.second;
+        for (const uint8_t samples : {uint8_t{1}, uint8_t{4}}) {
+            for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {
+                render_settings_t settings;
+                settings.shade = shade;
+                settings.msaa = samples;
+
+                const auto render = [&](renderer_t &renderer, buffers_t &buf) {
+                    const mat4f_t nowhere = mat4f_identity();
+                    // the clear comes with a mesh of its own, the cubes follow without one
+                    renderer.render_mesh(buf.fb, buf.db, &cube, &nowhere, &camera, &settings, &background);
+                    for (const mat4f_t &m : placements) renderer.render_mesh(buf.fb, buf.db, &cube, &m, &camera, &settings, nullptr);
+                };
+
+                buffers_t expected(size.first, size.second);
+                render(single, expected);
+                int drawn = 0;
+                for (size_t p = 0; p < pixels; ++p) drawn += expected.fb->buffer[p] != background;
+                CHECK(drawn > static_cast<int>(pixels / 10), "small calls: only %d pixels drawn", drawn);
+
+                for (renderer_t *renderer : {&three, &all}) {
+                    buffers_t actual(size.first, size.second);
+                    render(*renderer, actual);
+                    ++cases;
+                    const bool same = std::memcmp(expected.fb->buffer, actual.fb->buffer, pixels * sizeof(uint32_t)) == 0 &&
+                                      std::memcmp(expected.db->buffer, actual.db->buffer, pixels * sizeof(float)) == 0;
+                    if (!same && mismatched++ < 5) {
+                        printf("    differs: small calls, %ux%u, %u threads, %s, msaa %d\n", size.first, size.second, renderer->threads(),
+                               shade_mode_name(shade), samples);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(mismatched == 0, "small calls: %d of %d threaded renders differ from the single threaded one", mismatched, cases);
+}
+
 int main() {
     printf("openrast tests\n");
 
@@ -971,6 +1038,7 @@ int main() {
     test_msaa_shading_point();
     test_msaa_resolve();
     test_msaa_several_calls();
+    test_small_calls();
     test_perspective_interpolation();
     test_mesh_cube_mixed_winding();
     test_mesh_cube_inside_out();

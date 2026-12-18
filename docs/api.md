@@ -72,7 +72,8 @@ Link it with the sources listed in `OPENRAST_CORE_SOURCES` in `CMakeLists.txt` a
 (`-mavx2 -mfma`).
 
 Several meshes go into one image with several `render_mesh()` calls: the first with a clear color, the others with
-`nullptr`. With MSAA the renderer keeps its samples between those calls, so the edges between the meshes are smooth too;
+`nullptr`. A call for a small mesh costs about as much as with one thread, the other threads only start when there is
+enough to draw. With MSAA the renderer keeps its samples between those calls, so the edges between the meshes are smooth too;
 draw into `fb` yourself only after the last call, because the renderer can't see such changes.
 
 ## Conventions

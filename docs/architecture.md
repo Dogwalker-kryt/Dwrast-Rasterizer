@@ -230,8 +230,9 @@ outside the triangle's range.
 because the planes are managed per tile (`tile_samples_t`): a clear only marks every tile as cleared, and switching
 from another framebuffer or from drawing without MSAA marks them as copies of fb and db. A tile's planes are written
 only when the first triangle reaches it, and only then is it resolved: `resolve_samples()` averages the 4 colors per
-channel (rounded to nearest) into fb and writes the closest sample depth into db. Tiles nothing is drawn into never
-touch their samples, and a tile's samples stay in the cache from the first triangle to the resolve. Because the
+channel (rounded to nearest) into fb and writes the closest sample depth into db, for the pixels the tile's triangles
+could reach (the whole tile after a clear). Tiles nothing is drawn into never touch their samples, and a tile's
+samples stay in the cache from the first triangle to the resolve. Because the
 samples are kept, a later call without a clear color draws on top of them, so the edges between meshes drawn in
 separate calls are anti-aliased too.
 
@@ -262,7 +263,8 @@ an integer is undefined behavior.
 `thread_pool_t` keeps its workers alive between frames. The calling thread works as thread 0, and after a job the
 workers spin for about 50 to 100 µs before they sleep, because a frame starts several jobs right after each other and
 waking a sleeping thread costs tens of microseconds. `parallel_for()` hands out items through an atomic counter, so
-items may take very different time. With `-threads 0` there is one thread per physical core.
+items may take very different time; a single item runs right away on the calling thread, which saves waking the
+others and waiting for them. With `-threads 0` there is one thread per physical core.
 
 With one thread and without MSAA, `direct_sink_t` draws every triangle as soon as the walk reaches it. With more
 threads, or with MSAA:
@@ -272,11 +274,17 @@ threads, or with MSAA:
    Each range is walked by one thread, which rejects, clips, culls and computes bounds as above and then appends the
    triangle's index to the list of every tile its bounds touch (`bin_sink_t`). Clipped triangles are stored with
    their corners and varyings. Tiles are 64 × 64 pixels, or 32 × 32 when the screen would get fewer than 256 tiles.
-3. **Sorting**: the tiles are ordered by how many triangles they got, heaviest first, so no thread starts a big tile
-   when the others are about to run out of work.
+3. **Sorting**: the tiles that got triangles (all tiles when the call clears) are ordered by how many they got,
+   heaviest first, so no thread starts a big tile when the others are about to run out of work. Each range remembers
+   which tiles it used, so a small mesh costs nothing for the empty tiles.
 4. **Drawing**: each thread takes the next tile, clears it (each thread clears its own memory, which is faster than
    clearing the whole buffer first) and draws its triangles range by range, which is mesh order. With MSAA it then
-   resolves the tile.
+   resolves the tile. When all tiles together got at most 64 triangles (`INLINE_TILE_ENTRIES`), the calling thread
+   draws them alone.
+
+So a small mesh in a call of its own, like one object of a scene, doesn't wake the other threads at all: its vertex
+stage and its binning are a single item each, and its tiles get drawn by the caller. That keeps the cost of a
+`render_mesh()` call for a small mesh about as low as with one thread.
 
 Every pixel sees the same triangles in the same order as with one thread, and pixels don't depend on the tile
 bounds, so the image is bit-for-bit the same with any number of threads. The tests check that for color and depth.

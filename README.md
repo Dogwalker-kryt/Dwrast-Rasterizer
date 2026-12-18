@@ -24,7 +24,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
 - Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any whole-number chroma subsampling, CMYK; pixels identical to libjpeg-turbo; AVX2 inverse DCT and color conversion, a 12 MP photo takes about 70 ms on one core)
-- **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded.
+- **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded. Small meshes drawn one call each, like the objects of a scene, stay cheap: such a call skips the empty tiles and doesn't wake the other threads.
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
 - Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling, texture filtering and MSAA live
@@ -192,6 +192,8 @@ Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 th
 | textured torus, 4.1k triangles, trilinear | 1920 × 1080 | 7.3 ms | 1.3 ms |
 
 Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
+
+Many small meshes in separate `render_mesh()` calls cost about 12 µs per call for a 12-triangle cube at 1280 × 720 on 4 threads, about as much as on one thread; a scene of 200 such objects adds about 2.4 ms. With MSAA a call costs about 21 µs.
 
 With `-msaa 4` a frame takes about 1.4 to 1.7 times as long (measured at 1280 × 720 on 4 cores of a cloud VM, the three models above): every sample is depth tested and stored, but shaded only once per pixel, tiles nothing is drawn into never touch their samples, and blocks of 8 × 8 pixels that lie entirely inside or outside a triangle skip the per-sample edge tests.
 

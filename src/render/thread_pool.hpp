@@ -48,11 +48,17 @@ public:
 
     /**
      * @brief calls body(item, thread_index) for every item in [0, count), threads take the next free item
-     *        when they are done with one, so items may take very different time
+     *        when they are done with one, so items may take very different time. a single item runs on the
+     *        calling thread (thread_index 0) without waking the others
      */
     template <typename Body>
     void parallel_for(const size_t count, Body &&body) {
         if (count == 0) return;
+        if (count == 1) {
+            // waking the workers would take longer than most single items
+            body(size_t{0}, 0u);
+            return;
+        }
         std::atomic<size_t> next{0};
         run([&](const unsigned thread) {
             for (size_t item = next.fetch_add(1, std::memory_order_relaxed); item < count;

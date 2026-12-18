@@ -403,9 +403,24 @@ __always_inline void set_raster_vertex(raster_triangle_t<N> &tri, const int k, c
  * @param var_source called as var_source(k, facing, float *out) to fill the varyings of corner k,
  *        facing is -1 when the back side is visible and normals have to be flipped, else 1
  */
+/**
+ * @brief grows rect so it also covers add
+ */
+__always_inline void grow_rect(pixel_rect_t &rect, const pixel_rect_t &add) {
+    rect.min_x = std::min(rect.min_x, add.min_x);
+    rect.min_y = std::min(rect.min_y, add.min_y);
+    rect.max_x = std::max(rect.max_x, add.max_x);
+    rect.max_y = std::max(rect.max_y, add.max_y);
+}
+
+constexpr pixel_rect_t EMPTY_RECT = {INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN};
+
+/**
+ * @param drawn when not null, grows to cover the pixels the triangle could have drawn
+ */
 template <typename Policy, typename VarSource>
 __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, const pixel_rect_t &rect, const size_t triangle,
-                                    const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, VarSource var_source) {
+                                    const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, VarSource var_source, pixel_rect_t *drawn) {
     constexpr int N = Policy::N;
 
     const double area = openrast::simd::triangle_area_exact(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y);
@@ -417,6 +432,7 @@ __always_inline void shade_and_fill(const frame_t &frame, const Policy &policy, 
 
     pixel_rect_t bounds;
     if (!openrast::simd::triangle_pixel_bounds(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y, rect, &bounds, frame.sample_reach)) return;
+    if (drawn) grow_rect(*drawn, bounds);
 
     // seen from behind: light the side that faces the camera. a multiply instead of a branch,
     // facing is random per triangle and a branch would mispredict half the time
@@ -456,9 +472,9 @@ __always_inline bool visible_bounds(const frame_t &frame, const vec4f_t s0, cons
  */
 template <typename Policy>
 __always_inline void draw_mesh_triangle(const frame_t &frame, const Policy &policy, const pixel_rect_t &rect, const vec4f_t *screen,
-                                        const size_t triangle, const uint32_t *corner) {
+                                        const size_t triangle, const uint32_t *corner, pixel_rect_t *drawn = nullptr) {
     shade_and_fill(frame, policy, rect, triangle, screen[corner[0]], screen[corner[1]], screen[corner[2]],
-                   [&](const int c, const float facing, float *out) { policy.load(frame, corner[c], facing, out); });
+                   [&](const int c, const float facing, float *out) { policy.load(frame, corner[c], facing, out); }, drawn);
 }
 
 /**
@@ -466,9 +482,10 @@ __always_inline void draw_mesh_triangle(const frame_t &frame, const Policy &poli
  */
 template <typename Policy>
 __always_inline void draw_clipped_triangle(const frame_t &frame, const Policy &policy, const pixel_rect_t &rect, const size_t triangle,
-                                           const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, const float *const *var) {
+                                           const vec4f_t s0, const vec4f_t s1, const vec4f_t s2, const float *const *var,
+                                           pixel_rect_t *drawn = nullptr) {
     shade_and_fill(frame, policy, rect, triangle, s0, s1, s2,
-                   [&](const int c, const float facing, float *out) { policy.copy(var[c], facing, out); });
+                   [&](const int c, const float facing, float *out) { policy.copy(var[c], facing, out); }, drawn);
 }
 
 /**
@@ -575,6 +592,9 @@ constexpr size_t CHUNKS_PER_THREAD = 4;
 
 constexpr size_t VERTEX_BLOCK = 4096;
 
+// at most this many triangles in all tiles together get drawn on the calling thread, see render_mesh()
+constexpr size_t INLINE_TILE_ENTRIES = 64;
+
 struct tile_work_t {
     uint32_t entries;
     uint32_t tile;
@@ -591,11 +611,17 @@ struct clipped_triangle_t {
  */
 struct bin_chunk_t {
     std::vector<std::vector<uint32_t>> tiles; // entries in mesh order
+    std::vector<uint32_t> used;               // the tiles with entries, so a small mesh costs nothing per empty tile
     std::vector<clipped_triangle_t> clipped;
 
     void reset(const size_t tile_count) {
-        if (tiles.size() != tile_count) tiles.resize(tile_count);
-        for (std::vector<uint32_t> &list : tiles) list.clear();
+        if (tiles.size() != tile_count) {
+            tiles.resize(tile_count);
+            for (std::vector<uint32_t> &list : tiles) list.clear();
+        } else {
+            for (const uint32_t tile : used) tiles[tile].clear();
+        }
+        used.clear();
         clipped.clear();
     }
 };
@@ -668,7 +694,12 @@ struct bin_sink_t {
         const int32_t ty0 = bounds.min_y >> grid.shift;
         const int32_t ty1 = bounds.max_y >> grid.shift;
         for (int32_t ty = ty0; ty <= ty1; ++ty) {
-            for (int32_t tx = tx0; tx <= tx1; ++tx) chunk.tiles[static_cast<size_t>(ty) * grid.tiles_x + tx].push_back(entry);
+            for (int32_t tx = tx0; tx <= tx1; ++tx) {
+                const size_t tile = static_cast<size_t>(ty) * grid.tiles_x + tx;
+                std::vector<uint32_t> &list = chunk.tiles[tile];
+                if (list.empty()) chunk.used.push_back(static_cast<uint32_t>(tile));
+                list.push_back(entry);
+            }
         }
     }
 };
@@ -818,6 +849,10 @@ void draw_tile(const frame_t &frame, const Policy &policy, const std::vector<bin
         clear_rect(frame, rect, *clear_color);
     }
 
+    // msaa resolves only the pixels the triangles reached: everywhere else fb already shows the samples
+    pixel_rect_t drawn = EMPTY_RECT;
+    pixel_rect_t *track = msaa ? &drawn : nullptr;
+
     const uint32_t *indexes = frame.mesh->indexes.data();
     const vec4f_t *screen = frame.scratch->screen.data();
     for (size_t c = 0; c < chunk_count; ++c) {
@@ -826,14 +861,21 @@ void draw_tile(const frame_t &frame, const Policy &policy, const std::vector<bin
             if (entry & CLIPPED_BIT) {
                 const clipped_triangle_t &clipped = chunk.clipped[entry & ~CLIPPED_BIT];
                 const float *var[3] = {clipped.var[0], clipped.var[1], clipped.var[2]};
-                draw_clipped_triangle(frame, policy, rect, clipped.triangle, clipped.screen[0], clipped.screen[1], clipped.screen[2], var);
+                draw_clipped_triangle(frame, policy, rect, clipped.triangle, clipped.screen[0], clipped.screen[1], clipped.screen[2], var, track);
             } else {
-                draw_mesh_triangle(frame, policy, rect, screen, entry, &indexes[static_cast<size_t>(entry) * 3]);
+                draw_mesh_triangle(frame, policy, rect, screen, entry, &indexes[static_cast<size_t>(entry) * 3], track);
             }
         }
     }
 
-    if (msaa) resolve_samples(frame, rect);
+    if (msaa) {
+        // with a clear the rest of the tile still has to show it, fb wasn't cleared
+        if (clear_color) {
+            resolve_samples(frame, rect);
+        } else if (drawn.min_x <= drawn.max_x) {
+            resolve_samples(frame, drawn);
+        }
+    }
 }
 
 } // namespace
@@ -843,6 +885,7 @@ struct renderer_t::state_t {
     render_scratch_t scratch;
     std::vector<bin_chunk_t> chunks;
     std::vector<tile_work_t> tile_order;
+    std::vector<uint32_t> tile_entries;
     msaa_buffers_t msaa;
 
     explicit state_t(const unsigned threads) : pool(threads) {}
@@ -986,21 +1029,47 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
             walk_triangles(frame, policy, std::min(first, triangle_count), std::min(first + chunk_size, triangle_count), sink);
         });
 
-        // heaviest tiles first, so no thread starts a big tile when the others are about to run out of work
+        // the tiles with triangles, and all of them when they have to be cleared. heaviest first, so no thread
+        // starts a big tile when the others are about to run out of work
         std::vector<tile_work_t> &order = state_->tile_order;
-        order.resize(grid.count());
-        for (size_t tile = 0; tile < grid.count(); ++tile) {
-            uint32_t entries = 0;
-            for (size_t c = 0; c < chunk_count; ++c) entries += static_cast<uint32_t>(chunks[c].tiles[tile].size());
-            order[tile] = {entries, static_cast<uint32_t>(tile)};
+        order.clear();
+        if (clear_color) {
+            for (size_t tile = 0; tile < grid.count(); ++tile) {
+                uint32_t entries = 0;
+                for (size_t c = 0; c < chunk_count; ++c) entries += static_cast<uint32_t>(chunks[c].tiles[tile].size());
+                order.push_back({entries, static_cast<uint32_t>(tile)});
+            }
+        } else {
+            // only the tiles the chunks used, counted in tile_entries, which is all 0 between calls
+            std::vector<uint32_t> &counts = state_->tile_entries;
+            if (counts.size() != grid.count()) counts.assign(grid.count(), 0);
+            for (size_t c = 0; c < chunk_count; ++c) {
+                for (const uint32_t tile : chunks[c].used) {
+                    if (counts[tile] == 0) order.push_back({0, tile});
+                    counts[tile] += static_cast<uint32_t>(chunks[c].tiles[tile].size());
+                }
+            }
+            for (tile_work_t &work : order) {
+                work.entries = counts[work.tile];
+                counts[work.tile] = 0;
+            }
         }
+        size_t total_entries = 0;
+        for (const tile_work_t &work : order) total_entries += work.entries;
         std::sort(order.begin(), order.end(), [](const tile_work_t &a, const tile_work_t &b) {
             return a.entries != b.entries ? a.entries > b.entries : a.tile < b.tile;
         });
 
-        pool.parallel_for(grid.count(), [&](const size_t i, unsigned) {
-            draw_tile(frame, policy, chunks, chunk_count, grid, order[i].tile, clear_color, use_msaa ? &msaa : nullptr);
-        });
+        msaa_buffers_t *samples = use_msaa ? &msaa : nullptr;
+        const auto draw_one = [&](const size_t i, unsigned) {
+            draw_tile(frame, policy, chunks, chunk_count, grid, order[i].tile, clear_color, samples);
+        };
+        if (!clear_color && total_entries <= INLINE_TILE_ENTRIES) {
+            // a few small triangles: waking the other threads would take longer than drawing them
+            for (size_t i = 0; i < order.size(); ++i) draw_one(i, 0);
+        } else {
+            pool.parallel_for(order.size(), draw_one);
+        }
     };
 
     const light8_t light8(frame.light);
