@@ -13,6 +13,7 @@
 #   make compare         OpenRast vs. Mesa llvmpipe (OpenGL on the CPU): image check, then frame times
 #   make docs            API reference with doxygen into build-docs/html/
 #   make media           the README's animations, pictures and benchmark chart into docs/media/
+#   make release         the Linux release zip into dist/ (a portable x86-64-v3 build)
 #
 # variables: MODEL=models/knot_400k.obj FRAMES=200 W=1920 H=1080 ARGS="..." FUZZER=image|model FUZZ_TIME=300
 
@@ -28,6 +29,9 @@ BIN        := $(BUILD_DIR)/openrast
 GEN_MODELS := scripts/gen_test_models.py
 ALL_MODELS := $(addprefix $(MODELS_DIR)/,torus.obj cube.obj knot_100k.obj knot_400k.obj textured_torus.obj checker_plane.obj bumpy_torus.obj)
 
+# the version in project() of CMakeLists.txt
+VERSION   ?= $(shell sed -n 's/^ *VERSION \([0-9.]*\)$$/\1/p' CMakeLists.txt)
+
 FUZZER    ?= image
 FUZZ_TIME ?= 300
 
@@ -38,7 +42,7 @@ SIZE_ARGS = $(if $(W),-w $(W)) $(if $(H),-h $(H))
 # float-cast-overflow is not part of gcc's undefined, nan or huge floats converted to integers are undefined too
 ASAN_FLAGS := -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer -g
 
-.PHONY: all build clean rebuild gtk bench test asan fuzz compare docs media models help
+.PHONY: all build clean rebuild gtk bench test asan fuzz compare docs media release models help
 
 all: build
 
@@ -50,7 +54,7 @@ build: $(BUILD_DIR)/CMakeCache.txt
 	cmake --build $(BUILD_DIR)
 
 clean:
-	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR) $(COMPARE_DIR) $(DOCS_DIR)
+	rm -rf $(BUILD_DIR) $(ASAN_DIR) $(FUZZ_DIR) $(COMPARE_DIR) $(DOCS_DIR) build-release dist
 
 rebuild: clean
 	$(MAKE) build
@@ -107,5 +111,8 @@ media: build
 	BIN=$(BIN) scripts/make_readme_media.sh
 	python3 scripts/make_bench_chart.py docs/media
 
+release:
+	scripts/package_release.sh $(VERSION)
+
 help:
-	@sed -n '1,18p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,19p' Makefile | sed 's/^# \{0,1\}//'

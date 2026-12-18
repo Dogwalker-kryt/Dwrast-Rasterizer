@@ -10,3 +10,4 @@ models/
 !tests/data/**/*.obj
 !tests/data/images/
 __pycache__/
+dist/

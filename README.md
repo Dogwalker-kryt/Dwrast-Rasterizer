@@ -82,6 +82,8 @@ sudo apt install build-essential cmake ninja-build pkg-config libgtk-4-dev
 
 ## Build
 
+A ready-built program for Linux x86-64 with a few test models is on the [releases page](https://github.com/Dogwalker-kryt/OpenRast/releases); `make release` builds the same zip. To build it yourself:
+
 ```sh
 git clone https://github.com/Dogwalker-kryt/OpenRast.git
 cd OpenRast
@@ -113,6 +115,7 @@ Useful `make` targets:
 | `make compare` | Render the test models with OpenRast and with Mesa's llvmpipe: check that the images match, then time both (`QUICK=1` for a short run). See [bench/RESULTS.md](bench/RESULTS.md). |
 | `make docs` | Generate the API reference with Doxygen into `build-docs/html/`. See [Documentation](#documentation). |
 | `make media` | Render the animations and pictures of this README into `docs/media/` (needs `ffmpeg`; the window recording also `xvfb`, `xdotool` and `openbox`). |
+| `make release` | Build the release zip into `dist/`: the program for any x86-64 CPU with AVX2 and FMA, test models and a readme. Pushing a `v*` tag builds it in CI and publishes it as a GitHub release with that version's notes from [CHANGELOG.md](CHANGELOG.md). |
 
 `make gtk` and `make bench` generate their test model if it doesn't exist yet. Variables: `MODEL` (default `models/knot_100k.obj`), `FRAMES` (default 200), `W`/`H` for the framebuffer size, and `ARGS` for extra flags:
 
@@ -350,6 +353,7 @@ scripts/
 ├── jpeg_fixture_tool.c             # libjpeg-turbo helper the generator compiles for the JPEG files
 ├── idct_bound.py                   # Input limits of the 32 bit JPEG inverse DCT
 ├── make_readme_media.sh            # Renders the README's animations and pictures with OpenRast
+├── package_release.sh              # Builds the release zip (make release)
 └── make_bench_chart.py             # Draws the README's benchmark chart
 tests/
 ├── test_main.cpp                   # Unit tests (make test): rasterization, mesh, clipping, threads
