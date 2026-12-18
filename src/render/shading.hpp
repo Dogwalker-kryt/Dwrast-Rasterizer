@@ -2,10 +2,12 @@
 
 /**
  * @file
- * @brief the light, blinn phong and the per pixel shaders
+ * @brief the lights in view space, blinn phong and the per pixel shaders
  */
 
+#include "../rasterizer/math/mat4.h"
 #include "../rasterizer/vector/vec.h"
+#include "lighting.hpp"
 #include "texture_sample.hpp"
 #include <immintrin.h>
 #include <algorithm>
@@ -13,24 +15,59 @@
 #include <cstdint>
 
 /**
- * @brief one directional light in view space plus ambient light, blinn phong with a white highlight
+ * @brief a directional light in view space, ready for shading
  * @note the viewer is treated as infinitely far away, so the half vector is the same for every pixel
  */
-struct light_t {
+struct view_light_t {
     vec3f_t direction; // unit, points towards the light
     vec3f_t half;      // unit, halfway between direction and the viewer (0, 0, 1)
-    float ambient;
-    float diffuse;
-    float specular;
+    vec3f_t diffuse;
+    vec3f_t specular;
 };
 
 /**
- * @brief light from the upper right, a bit from the camera side, it moves with the camera
+ * @brief the lights of a frame, in view space
  */
-inline light_t default_light() {
-    const vec3f_t direction = vec3f_normalize({0.4f, 0.6f, 1.0f});
-    const vec3f_t half = vec3f_normalize({direction.x, direction.y, direction.z + 1.0f});
-    return {direction, half, 0.15f, 0.85f, 0.35f};
+struct frame_lights_t {
+    vec3f_t ambient;
+    int count;
+    view_light_t lights[MAX_LIGHTS];
+    int shadowed; // index into lights of the one a shadow map dims, -1 = none
+};
+
+/**
+ * @brief turns the lights into view space
+ * @param view_rotation world space -> view space, camera_rotation(), for the lights that don't follow the camera
+ * @param shadowed index into lighting.lights of the light that has a shadow map, -1 = none
+ * @note lights whose direction has no length or isn't finite are left out
+ */
+inline frame_lights_t lights_in_view(const lighting_t &lighting, const mat4f_t &view_rotation, const int shadowed = -1) {
+    frame_lights_t out{};
+    out.ambient = lighting.ambient;
+    out.shadowed = -1;
+    const int count = std::clamp(lighting.count, 0, MAX_LIGHTS);
+    for (int i = 0; i < count; ++i) {
+        const directional_light_t &light = lighting.lights[i];
+        vec3f_t d = light.direction;
+        if (!light.follow_camera) {
+            const mat4f_t &r = view_rotation;
+            d = {r.m[0][0] * d.x + r.m[0][1] * d.y + r.m[0][2] * d.z,
+                 r.m[1][0] * d.x + r.m[1][1] * d.y + r.m[1][2] * d.z,
+                 r.m[2][0] * d.x + r.m[2][1] * d.y + r.m[2][2] * d.z};
+        }
+        const float length_squared = d.x * d.x + d.y * d.y + d.z * d.z;
+        if (!(length_squared > 0.0f) || !std::isfinite(length_squared)) continue;
+
+        if (i == shadowed) out.shadowed = out.count;
+        view_light_t &v = out.lights[out.count++];
+        v.direction = vec3f_normalize(d);
+        const vec3f_t half = {v.direction.x, v.direction.y, v.direction.z + 1.0f};
+        // a light straight from behind has no half vector, its highlight could only show on faces turned away
+        v.half = half.x == 0.0f && half.y == 0.0f && half.z == 0.0f ? v.direction : vec3f_normalize(half);
+        v.diffuse = light.diffuse;
+        v.specular = light.specular;
+    }
+    return out;
 }
 
 /**
@@ -43,14 +80,33 @@ __always_inline T pow32(T x, Mul mul) {
 }
 
 /**
- * @brief how bright a surface is (ambient + diffuse, multiplies its color) and the white highlight added on top
+ * @brief how much of its color a surface reflects (ambient + diffuse, per channel) and the highlight added on top
  * @param normal unit length, view space
+ * @param shadowed_lit when not null, the light lights.shadowed goes in here and shadowed_shine instead of lit
+ *        and shine, so a shadow can dim it later
  */
-inline void light_terms_scalar(const light_t &light, const vec3f_t normal, float *intensity, float *highlight) {
-    const float n_dot_l = std::max(vec3f_dot(normal, light.direction), 0.0f);
-    const float n_dot_h = std::max(vec3f_dot(normal, light.half), 0.0f);
-    *highlight = light.specular * pow32(n_dot_h, [](float a, float b) { return a * b; });
-    *intensity = light.ambient + light.diffuse * n_dot_l;
+inline void light_terms_scalar(const frame_lights_t &lights, const vec3f_t normal, vec3f_t *lit, vec3f_t *shine,
+                               vec3f_t *shadowed_lit = nullptr, vec3f_t *shadowed_shine = nullptr) {
+    vec3f_t l = lights.ambient;
+    vec3f_t s = {0.0f, 0.0f, 0.0f};
+    if (shadowed_lit) *shadowed_lit = *shadowed_shine = {0.0f, 0.0f, 0.0f};
+    for (int i = 0; i < lights.count; ++i) {
+        const view_light_t &light = lights.lights[i];
+        const float n_dot_l = std::max(vec3f_dot(normal, light.direction), 0.0f);
+        const float n_dot_h = std::max(vec3f_dot(normal, light.half), 0.0f);
+        const float highlight = pow32(n_dot_h, [](float a, float b) { return a * b; });
+        const bool apart = shadowed_lit && i == lights.shadowed;
+        vec3f_t &into_l = apart ? *shadowed_lit : l;
+        vec3f_t &into_s = apart ? *shadowed_shine : s;
+        into_l.x = into_l.x + light.diffuse.x * n_dot_l;
+        into_l.y = into_l.y + light.diffuse.y * n_dot_l;
+        into_l.z = into_l.z + light.diffuse.z * n_dot_l;
+        into_s.x = into_s.x + light.specular.x * highlight;
+        into_s.y = into_s.y + light.specular.y * highlight;
+        into_s.z = into_s.z + light.specular.z * highlight;
+    }
+    *lit = l;
+    *shine = s;
 }
 
 /**
@@ -58,42 +114,168 @@ inline void light_terms_scalar(const light_t &light, const vec3f_t normal, float
  * @param base surface color, rgb in [0, 1]
  * @return lit rgb, not clamped
  */
-inline vec3f_t shade_scalar(const light_t &light, const vec3f_t normal, const vec3f_t base) {
-    float intensity, specular;
-    light_terms_scalar(light, normal, &intensity, &specular);
-    return {base.x * intensity + specular, base.y * intensity + specular, base.z * intensity + specular};
+inline vec3f_t shade_scalar(const frame_lights_t &lights, const vec3f_t normal, const vec3f_t base) {
+    vec3f_t lit, shine;
+    light_terms_scalar(lights, normal, &lit, &shine);
+    return {base.x * lit.x + shine.x, base.y * lit.y + shine.y, base.z * lit.z + shine.z};
 }
 
 /**
- * @brief the light as 8 lane constants, built once per frame
+ * @brief the lights as 8 lane constants, built once per frame
  */
 struct light8_t {
-    __m256 light_x, light_y, light_z;
-    __m256 half_x, half_y, half_z;
-    __m256 ambient, diffuse, specular;
+    struct lane_light_t {
+        __m256 x, y, z;          // direction
+        __m256 hx, hy, hz;       // half vector
+        __m256 dr, dg, db;       // diffuse
+        __m256 sr, sg, sb;       // specular
+    };
 
-    explicit light8_t(const light_t &light)
-        : light_x(_mm256_set1_ps(light.direction.x)), light_y(_mm256_set1_ps(light.direction.y)), light_z(_mm256_set1_ps(light.direction.z)),
-          half_x(_mm256_set1_ps(light.half.x)), half_y(_mm256_set1_ps(light.half.y)), half_z(_mm256_set1_ps(light.half.z)),
-          ambient(_mm256_set1_ps(light.ambient)), diffuse(_mm256_set1_ps(light.diffuse)), specular(_mm256_set1_ps(light.specular)) {}
+    __m256 ambient_r, ambient_g, ambient_b;
+    int count;
+    int shadowed; // the light a shadow dims, see frame_lights_t
+    lane_light_t lights[MAX_LIGHTS];
+
+    explicit light8_t(const frame_lights_t &f)
+        : ambient_r(_mm256_set1_ps(f.ambient.x)), ambient_g(_mm256_set1_ps(f.ambient.y)), ambient_b(_mm256_set1_ps(f.ambient.z)),
+          count(f.count), shadowed(f.shadowed), lights(), single_gray(false) {
+        const auto is_gray = [](const vec3f_t c) { return c.x == c.y && c.y == c.z; };
+        single_gray = f.count == 1 && is_gray(f.ambient) && is_gray(f.lights[0].diffuse) && is_gray(f.lights[0].specular);
+        for (int i = 0; i < f.count; ++i) {
+            const view_light_t &l = f.lights[i];
+            lights[i] = {_mm256_set1_ps(l.direction.x), _mm256_set1_ps(l.direction.y), _mm256_set1_ps(l.direction.z),
+                         _mm256_set1_ps(l.half.x), _mm256_set1_ps(l.half.y), _mm256_set1_ps(l.half.z),
+                         _mm256_set1_ps(l.diffuse.x), _mm256_set1_ps(l.diffuse.y), _mm256_set1_ps(l.diffuse.z),
+                         _mm256_set1_ps(l.specular.x), _mm256_set1_ps(l.specular.y), _mm256_set1_ps(l.specular.z)};
+        }
+    }
 
     /**
      * @brief light_terms_scalar() for 8 interpolated normals, they don't have to be unit length
+     * @param lit gets r, g, b
+     * @param shine gets r, g, b
+     * @param shadow with Shadow: how much of the light shadowed reaches the pixels, 0 to 1
      */
-    __always_inline void terms(const __m256 nx, const __m256 ny, const __m256 nz, __m256 *intensity, __m256 *highlight) const {
+    template <bool Shadow = false>
+    __always_inline void terms(const __m256 nx, const __m256 ny, const __m256 nz, __m256 *lit, __m256 *shine,
+                               [[maybe_unused]] const __m256 shadow = _mm256_set1_ps(1.0f)) const {
+        // one white light is what nearly every frame has, it stays inline. everything else would take registers
+        // from the pixel loop, it gets a call
+        if (__builtin_expect(single_gray, 1)) {
+            __m256 n_dot_l, highlight;
+            light_lanes(lights[0], nx, ny, nz, inverse_length(nx, ny, nz), &n_dot_l, &highlight);
+            if constexpr (Shadow) {
+                // with shadows the only light is the shadowed one
+                n_dot_l = _mm256_mul_ps(n_dot_l, shadow);
+                highlight = _mm256_mul_ps(highlight, shadow);
+            }
+            lit[0] = lit[1] = lit[2] = _mm256_fmadd_ps(lights[0].dr, n_dot_l, ambient_r);
+            shine[0] = shine[1] = shine[2] = _mm256_mul_ps(lights[0].sr, highlight);
+        } else {
+            terms_general(nx, ny, nz, Shadow ? shadow : _mm256_set1_ps(1.0f), lit, shine);
+        }
+    }
+
+private:
+    bool single_gray;
+
+    /**
+     * @brief interpolated normals are shorter than 1, the dot products get scaled instead of the normal
+     */
+    __always_inline static __m256 inverse_length(const __m256 nx, const __m256 ny, const __m256 nz) {
+        return _mm256_rsqrt_ps(_mm256_fmadd_ps(nx, nx, _mm256_fmadd_ps(ny, ny, _mm256_mul_ps(nz, nz))));
+    }
+
+    __always_inline static void light_lanes(const lane_light_t &l, const __m256 nx, const __m256 ny, const __m256 nz, const __m256 inv_length,
+                                            __m256 *n_dot_l, __m256 *highlight) {
         const __m256 zero = _mm256_setzero_ps();
-
-        // interpolated normals are shorter than 1, scale the dot products instead of the normal
-        const __m256 length_squared = _mm256_fmadd_ps(nx, nx, _mm256_fmadd_ps(ny, ny, _mm256_mul_ps(nz, nz)));
-        const __m256 inv_length = _mm256_rsqrt_ps(length_squared);
-
-        const __m256 n_dot_l = _mm256_max_ps(_mm256_mul_ps(
-            _mm256_fmadd_ps(nx, light_x, _mm256_fmadd_ps(ny, light_y, _mm256_mul_ps(nz, light_z))), inv_length), zero);
+        *n_dot_l = _mm256_max_ps(_mm256_mul_ps(
+            _mm256_fmadd_ps(nx, l.x, _mm256_fmadd_ps(ny, l.y, _mm256_mul_ps(nz, l.z))), inv_length), zero);
         const __m256 n_dot_h = _mm256_max_ps(_mm256_mul_ps(
-            _mm256_fmadd_ps(nx, half_x, _mm256_fmadd_ps(ny, half_y, _mm256_mul_ps(nz, half_z))), inv_length), zero);
+            _mm256_fmadd_ps(nx, l.hx, _mm256_fmadd_ps(ny, l.hy, _mm256_mul_ps(nz, l.hz))), inv_length), zero);
+        *highlight = pow32(n_dot_h, [](__m256 a, __m256 b) { return _mm256_mul_ps(a, b); });
+    }
 
-        *highlight = _mm256_mul_ps(specular, pow32(n_dot_h, [](__m256 a, __m256 b) { return _mm256_mul_ps(a, b); }));
-        *intensity = _mm256_fmadd_ps(diffuse, n_dot_l, ambient);
+    /**
+     * @brief any number of lights in any colors, the same math per light and channel as the inline case
+     */
+    __attribute__((noinline)) void terms_general(const __m256 nx, const __m256 ny, const __m256 nz, const __m256 shadow, __m256 *lit, __m256 *shine) const {
+        const __m256 inv_length = inverse_length(nx, ny, nz);
+        lit[0] = ambient_r;
+        lit[1] = ambient_g;
+        lit[2] = ambient_b;
+        shine[0] = shine[1] = shine[2] = _mm256_setzero_ps();
+        for (int i = 0; i < count; ++i) {
+            const lane_light_t &l = lights[i];
+            __m256 n_dot_l, highlight;
+            light_lanes(l, nx, ny, nz, inv_length, &n_dot_l, &highlight);
+            if (i == shadowed) {
+                n_dot_l = _mm256_mul_ps(n_dot_l, shadow);
+                highlight = _mm256_mul_ps(highlight, shadow);
+            }
+            lit[0] = _mm256_fmadd_ps(l.dr, n_dot_l, lit[0]);
+            lit[1] = _mm256_fmadd_ps(l.dg, n_dot_l, lit[1]);
+            lit[2] = _mm256_fmadd_ps(l.db, n_dot_l, lit[2]);
+            shine[0] = _mm256_fmadd_ps(l.sr, highlight, shine[0]);
+            shine[1] = _mm256_fmadd_ps(l.sg, highlight, shine[1]);
+            shine[2] = _mm256_fmadd_ps(l.sb, highlight, shine[2]);
+        }
+    }
+};
+
+/**
+ * @brief looks up a shadow map for 8 pixels
+ * @note percentage closer filtering: the 4 texels around the point are each lit or not, blended bilinearly.
+ *       that gives shadow edges a 1 texel wide soft border instead of stair steps
+ */
+struct shadow8_t {
+    const float *depth;  // size * size, see shadow_map_t
+    __m256i size;
+    __m256 bias;         // NDC depth, a surface only shadows itself when it is this far behind the stored depth
+
+    /**
+     * @param u texel x, see shadow_map_t::world_to_texel
+     * @param v texel y
+     * @param z NDC depth seen from the light
+     * @return how much light reaches the 8 pixels, 0 to 1. outside the map everything is lit, nan is in shadow
+     */
+    __always_inline __m256 lit(const __m256 u, const __m256 v, const __m256 z) const {
+        const __m256 half = _mm256_set1_ps(0.5f);
+        // texel i has its center at i + 0.5
+        const __m256 x = _mm256_sub_ps(u, half);
+        const __m256 y = _mm256_sub_ps(v, half);
+        const __m256 x0 = _mm256_floor_ps(x);
+        const __m256 y0 = _mm256_floor_ps(y);
+        const __m256 fx = _mm256_sub_ps(x, x0);
+        const __m256 fy = _mm256_sub_ps(y, y0);
+        // nan and anything too big for an int become INT_MIN, which is outside
+        const __m256i ix = _mm256_cvttps_epi32(x0);
+        const __m256i iy = _mm256_cvttps_epi32(y0);
+        const __m256 reference = _mm256_sub_ps(z, bias);
+        const __m256 one = _mm256_set1_ps(1.0f);
+        const __m256 far = _mm256_set1_ps(INFINITY);
+        const __m256i minus_one = _mm256_set1_epi32(-1);
+
+        const auto texel = [&](const int dx, const int dy) {
+            const __m256i cx = _mm256_add_epi32(ix, _mm256_set1_epi32(dx));
+            const __m256i cy = _mm256_add_epi32(iy, _mm256_set1_epi32(dy));
+            const __m256i inside = _mm256_and_si256(
+                _mm256_and_si256(_mm256_cmpgt_epi32(cx, minus_one), _mm256_cmpgt_epi32(size, cx)),
+                _mm256_and_si256(_mm256_cmpgt_epi32(cy, minus_one), _mm256_cmpgt_epi32(size, cy)));
+            const __m256i index = _mm256_add_epi32(_mm256_mullo_epi32(cy, size), cx);
+            // only texels inside get loaded, the others count as nothing in the way
+            const __m256 stored = _mm256_mask_i32gather_ps(far, depth, index, _mm256_castsi256_ps(inside), 4);
+            return _mm256_and_ps(_mm256_cmp_ps(reference, stored, _CMP_LE_OQ), one);
+        };
+
+        const __m256 t00 = texel(0, 0);
+        const __m256 t10 = texel(1, 0);
+        const __m256 t01 = texel(0, 1);
+        const __m256 t11 = texel(1, 1);
+        const __m256 top = _mm256_fmadd_ps(fx, _mm256_sub_ps(t10, t00), t00);
+        const __m256 bottom = _mm256_fmadd_ps(fx, _mm256_sub_ps(t11, t01), t01);
+        // max(nan, 0) is 0: a nan coordinate ends up in shadow instead of making the color nan
+        return _mm256_max_ps(_mm256_fmadd_ps(fy, _mm256_sub_ps(bottom, top), top), _mm256_setzero_ps());
     }
 };
 
@@ -138,21 +320,45 @@ struct flat_shader_t {
 };
 
 /**
- * @brief per pixel lighting, varyings: normal xyz, then rgb when VertexColor
+ * @brief flat shading with shadows: the triangle is lit once, the shadow map decides per pixel how much of the
+ *        shadowed light gets there. varyings: the shadow map coordinates
  */
-template <bool VertexColor>
+struct flat_shadow_shader_t {
+    static constexpr int VARYINGS = 3;
+
+    const shadow8_t *shadow;
+    __m256 rest_r, rest_g, rest_b; // the color without the shadowed light
+    __m256 add_r, add_g, add_b;    // what the shadowed light adds where nothing is in its way
+
+    __always_inline __m256i shade(const __m256 *var) const {
+        const __m256 s = shadow->lit(var[0], var[1], var[2]);
+        return pack_rgb(_mm256_fmadd_ps(s, add_r, rest_r), _mm256_fmadd_ps(s, add_g, rest_g), _mm256_fmadd_ps(s, add_b, rest_b));
+    }
+};
+
+/**
+ * @brief per pixel lighting, varyings: normal xyz, then rgb when VertexColor, then the shadow map coordinates
+ *        when Shadow
+ */
+template <bool VertexColor, bool Shadow = false>
 struct phong_shader_t {
-    static constexpr int VARYINGS = VertexColor ? 6 : 3;
+    static constexpr int SHADOW = VertexColor ? 6 : 3;
+    static constexpr int VARYINGS = SHADOW + (Shadow ? 3 : 0);
 
     light8_t light;
     __m256 base_r, base_g, base_b; // used when there are no vertex colors
+    const shadow8_t *shadow;       // Shadow only
 
-    phong_shader_t(const light_t &l, const vec3f_t base)
-        : light(l), base_r(_mm256_set1_ps(base.x)), base_g(_mm256_set1_ps(base.y)), base_b(_mm256_set1_ps(base.z)) {}
+    phong_shader_t(const frame_lights_t &l, const vec3f_t base, const shadow8_t *s = nullptr)
+        : light(l), base_r(_mm256_set1_ps(base.x)), base_g(_mm256_set1_ps(base.y)), base_b(_mm256_set1_ps(base.z)), shadow(s) {}
 
     __always_inline __m256i shade(const __m256 *var) const {
-        __m256 intensity, highlight;
-        light.terms(var[0], var[1], var[2], &intensity, &highlight);
+        __m256 lit[3], shine[3];
+        if constexpr (Shadow) {
+            light.template terms<true>(var[0], var[1], var[2], lit, shine, shadow->lit(var[SHADOW], var[SHADOW + 1], var[SHADOW + 2]));
+        } else {
+            light.terms(var[0], var[1], var[2], lit, shine);
+        }
 
         __m256 r = base_r;
         __m256 g = base_g;
@@ -164,30 +370,33 @@ struct phong_shader_t {
         }
 
         return pack_rgb(
-            _mm256_fmadd_ps(r, intensity, highlight),
-            _mm256_fmadd_ps(g, intensity, highlight),
-            _mm256_fmadd_ps(b, intensity, highlight)
+            _mm256_fmadd_ps(r, lit[0], shine[0]),
+            _mm256_fmadd_ps(g, lit[1], shine[1]),
+            _mm256_fmadd_ps(b, lit[2], shine[2])
         );
     }
 };
 
 /**
  * @brief a texture times the surface color, lit per triangle (flat) or per pixel (Smooth)
- * @note varyings: normal xyz when Smooth, then u v, then rgb when VertexColor.
- *       u and v are in image space: (0, 0) is the top left corner of the texture, (1, 1) the bottom right
+ * @note varyings: normal xyz when Smooth, then u v, then rgb when VertexColor, then the shadow map coordinates
+ *       when Shadow. u and v are in image space: (0, 0) is the top left corner of the texture, (1, 1) the bottom right
  */
-template <bool Smooth, bool VertexColor>
+template <bool Smooth, bool VertexColor, bool Shadow = false>
 struct textured_shader_t {
     static constexpr int UV = Smooth ? 3 : 0;
     static constexpr int COLOR = UV + 2;
-    static constexpr int VARYINGS = COLOR + (VertexColor ? 3 : 0);
+    static constexpr int SHADOW = COLOR + (VertexColor ? 3 : 0);
+    static constexpr int VARYINGS = SHADOW + (Shadow ? 3 : 0);
     static constexpr int DERIVATIVE_FIRST = UV;
     static constexpr int DERIVATIVES = 2;
 
     const texture_t *texture;
-    const light8_t *light;          // Smooth only
-    __m256 intensity, highlight;    // flat only, the triangle is lit once
-    __m256 base_r, base_g, base_b;  // surface color / 255, without VertexColor
+    const light8_t *light;            // Smooth only
+    __m256 lit[3], shine[3];          // flat only, the triangle is lit once (without the shadowed light with Shadow)
+    __m256 shadow_lit[3], shadow_shine[3]; // flat with Shadow: what the shadowed light adds
+    __m256 base_r, base_g, base_b;    // surface color / 255, without VertexColor
+    const shadow8_t *shadow;          // Shadow only
     texture_filter_t filter;
 
     __always_inline __m256i shade(const __m256 *var, const __m256 *ddx, const __m256 *ddy) const {
@@ -217,11 +426,23 @@ struct textured_shader_t {
         g = _mm256_mul_ps(g, texel.g);
         b = _mm256_mul_ps(b, texel.b);
 
-        __m256 lit = intensity;
-        __m256 shine = highlight;
-        if constexpr (Smooth) light->terms(var[0], var[1], var[2], &lit, &shine);
+        [[maybe_unused]] __m256 in_light = _mm256_setzero_ps();
+        if constexpr (Shadow) in_light = shadow->lit(var[SHADOW], var[SHADOW + 1], var[SHADOW + 2]);
 
-        return pack_rgb(_mm256_fmadd_ps(r, lit, shine), _mm256_fmadd_ps(g, lit, shine), _mm256_fmadd_ps(b, lit, shine));
+        if constexpr (Smooth) {
+            __m256 l[3], s[3];
+            light->template terms<Shadow>(var[0], var[1], var[2], l, s, in_light);
+            return pack_rgb(_mm256_fmadd_ps(r, l[0], s[0]), _mm256_fmadd_ps(g, l[1], s[1]), _mm256_fmadd_ps(b, l[2], s[2]));
+        } else if constexpr (Shadow) {
+            __m256 l[3], s[3];
+            for (int c = 0; c < 3; ++c) {
+                l[c] = _mm256_fmadd_ps(in_light, shadow_lit[c], lit[c]);
+                s[c] = _mm256_fmadd_ps(in_light, shadow_shine[c], shine[c]);
+            }
+            return pack_rgb(_mm256_fmadd_ps(r, l[0], s[0]), _mm256_fmadd_ps(g, l[1], s[1]), _mm256_fmadd_ps(b, l[2], s[2]));
+        } else {
+            return pack_rgb(_mm256_fmadd_ps(r, lit[0], shine[0]), _mm256_fmadd_ps(g, lit[1], shine[1]), _mm256_fmadd_ps(b, lit[2], shine[2]));
+        }
     }
 };
 

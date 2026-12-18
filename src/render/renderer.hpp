@@ -7,7 +7,9 @@
 
 #include "../rasterizer/Framebuffer/Framebuffer.hpp"
 #include "camera.hpp"
+#include "lighting.hpp"
 #include "mesh.hpp"
+#include "shadow_map.hpp"
 #include "../rasterizer/colors.h"
 #include <cstdint>
 #include <memory>
@@ -39,6 +41,10 @@ struct render_settings_t {
     texture_filter_t filter = FILTER_TRILINEAR;
     // samples per pixel: 1, or 4 for 4x msaa (smooth edges, shaded once per pixel), anything else counts as 1
     uint8_t msaa = 1;
+    lighting_t lighting; // flat and smooth shading, the default is one light that moves with the camera
+    // flat and smooth shading: the light of lighting this map was aimed with gets blocked where the map says so.
+    // null = no shadows. the map is read, not copied, it has to stay as it is during render_mesh()
+    const shadow_map_t *shadows = nullptr;
 };
 
 /**
@@ -74,6 +80,13 @@ public:
      */
     void render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *mesh, const mat4f_t *model_matrix,
                      const camera_t *camera, const render_settings_t *settings, const color_t *clear_color);
+
+    /**
+     * @brief draws the depth of mesh as the light of map sees it into map, so it casts shadows
+     * @note aim the map with shadow_map_aim() first, the first call after that clears it. every mesh that casts
+     *       shadows goes in with one call, then render_mesh() with render_settings_t::shadows set to map
+     */
+    void render_shadow_map(shadow_map_t *map, const mesh_t *mesh, const mat4f_t *model_matrix);
 
 private:
     struct state_t;

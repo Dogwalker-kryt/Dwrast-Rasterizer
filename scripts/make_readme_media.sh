@@ -5,7 +5,7 @@
 #
 # Needs build/openrast (make), ffmpeg with drawtext and python3 for the test models.
 # Environment: BIN (default build/openrast), OUT (default docs/media), ONLY (some of turntables, filtering,
-# msaa, viewer, separated by spaces, to make only those; default all).
+# msaa, shadows, viewer, separated by spaces, to make only those; default all).
 #
 # The animations are rendered at twice their size and scaled down: hard stair-stepped edges turn into
 # flickering dither once a GIF squeezes them into 256 colors. The texture filter picture is not scaled, it
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 BIN=${BIN:-build/openrast}
 OUT=${OUT:-docs/media}
-ONLY=${ONLY:-turntables filtering msaa viewer}
+ONLY=${ONLY:-turntables filtering msaa shadows viewer}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -125,6 +125,13 @@ if wanted msaa; then
         "[0:v]$crop,$(label 'msaa off'),pad=332:240:0:0:0x2a2a2a[a];[1:v]$crop,$(label '-msaa 4')[b];[a][b]hstack=inputs=2" \
         -frames:v 1 "$OUT/msaa.png"
     echo "wrote $OUT/msaa.png ($(du -k "$OUT/msaa.png" | cut -f1) KiB)"
+fi
+
+if wanted shadows; then
+    # the sun stays put while the camera circles, so the shadow turns with the floor
+    echo "rendering the shadows ..."
+    turntable shadows knot_100k 520 330 60 24 8 -lights sun -shadows -floor -zoom 1.1
+    gif shadows.gif 20 520 330 shadows:
 fi
 
 # The viewer animation records the real GTK window, with its frame and the live stats in the title, on a

@@ -37,6 +37,9 @@ struct mesh_t {
 
     bool uniform_color = true;          // every vertex has the same color, shaders can skip interpolating it
     vec3f_t uniform_rgb = {1.0f, 1.0f, 1.0f};
+    // every edge is shared by exactly two triangles running along it in opposite directions, the front faces
+    // point out. light can only reach the inside through a front face then, so shadow maps skip the back faces
+    bool closed = false;
 
     size_t file_normal_corners = 0;     // corners that use a vn from the file
     size_t computed_normal_corners = 0; // corners whose normal got computed from the faces around them

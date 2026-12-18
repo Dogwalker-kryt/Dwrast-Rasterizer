@@ -264,10 +264,12 @@ bool llvmpipe_setup(llvmpipe_t *gl, const application_t &state) {
 
     gl->mvp_location = glGetUniformLocation(gl->program, "u_mvp");
     gl->normal_matrix_location = glGetUniformLocation(gl->program, "u_normal_matrix");
-    const light_t light = default_light();
+    // the default lighting: one white light that moves with the camera
+    const frame_lights_t lights = lights_in_view(lighting_t{}, mat4f_identity());
+    const view_light_t &light = lights.lights[0];
     glUniform3f(glGetUniformLocation(gl->program, "u_light"), light.direction.x, light.direction.y, light.direction.z);
     glUniform3f(glGetUniformLocation(gl->program, "u_half"), light.half.x, light.half.y, light.half.z);
-    glUniform3f(glGetUniformLocation(gl->program, "u_terms"), light.ambient, light.diffuse, light.specular);
+    glUniform3f(glGetUniformLocation(gl->program, "u_terms"), lights.ambient.x, light.diffuse.x, light.specular.x);
     glUniform3f(glGetUniformLocation(gl->program, "u_base"), mesh.uniform_rgb.x, mesh.uniform_rgb.y, mesh.uniform_rgb.z);
     glUniform1i(glGetUniformLocation(gl->program, "u_texture"), 0);
 

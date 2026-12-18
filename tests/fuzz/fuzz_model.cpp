@@ -1,12 +1,14 @@
 /**
  * libFuzzer target: a flag byte, obj text, a NUL byte, mtl text. The model goes through mesh_build() and gets
- * rendered into a small framebuffer with 2 threads, the flags pick the shading, culling, filter and camera.
+ * rendered into a small framebuffer with 2 threads, the flags pick the shading, culling, filter, camera, lights and
+ * shadows.
  * Build and run with `make fuzz`, see the README.
  */
 #include "../../src/render/camera.hpp"
 #include "../../src/render/material.hpp"
 #include "../../src/render/mesh.hpp"
 #include "../../src/render/renderer.hpp"
+#include "../../src/render/shadow_map.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -66,6 +68,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     settings.cull_backfaces = (flags & 16) != 0;
     settings.filter = static_cast<texture_filter_t>((flags >> 2) % FILTER_COUNT);
     settings.msaa = ((flags >> 1) ^ (flags >> 5)) & 1 ? 4 : 1;
+    settings.lighting = lighting_preset(static_cast<lighting_preset_t>((flags / 3) % LIGHTING_PRESET_COUNT));
+
+    // shadows from one of the lights, into a small map of any size, not only powers of two
+    static shadow_map_t shadow_map;
+    if (((flags >> 2) ^ (flags >> 6)) & 1) {
+        const int light = (flags >> 4) % settings.lighting.count;
+        if (shadow_map_aim(&shadow_map, settings.lighting, light, camera, {0.0f, 0.0f, 0.0f}, 1.0f, 5 + flags % 61)) {
+            renderer.render_shadow_map(&shadow_map, &mesh, &matrix);
+            settings.shadows = &shadow_map;
+        }
+    }
     const color_t clear = 0xFF000000u;
     renderer.render_mesh(fb, db, &mesh, &matrix, &camera, &settings, &clear);
     return 0;

@@ -34,9 +34,10 @@ void set_title(application_t *state, const char *status) {
     if (state->has_model) {
         char filter[48] = "";
         if (state->mesh.textured()) snprintf(filter, sizeof(filter), "  ·  %s", texture_filter_name(state->settings.filter));
-        snprintf(title, sizeof(title), "OpenRast  ·  %s%s  ·  culling %s  ·  msaa %s  ·  %s  ·  %zu tris",
+        snprintf(title, sizeof(title), "OpenRast  ·  %s%s  ·  culling %s  ·  msaa %s  ·  %s lights%s  ·  %s  ·  %zu tris",
                  shade_mode_name(state->settings.shade), filter, state->settings.cull_backfaces ? "on" : "off",
-                 state->settings.msaa == 4 ? "4x" : "off", status, state->mesh.triangle_count());
+                 state->settings.msaa == 4 ? "4x" : "off", lighting_preset_name(state->lights), state->shadows ? ", shadows" : "",
+                 status, state->mesh.triangle_count());
     } else {
         snprintf(title, sizeof(title), "OpenRast  ·  demo  ·  %s", status);
     }
@@ -171,6 +172,22 @@ gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierT
         case GDK_KEY_a:
             state->settings.msaa = state->settings.msaa == 4 ? 1 : 4;
             log_gtk("msaa " ANSI_BOLD "%s" ANSI_RESET, state->settings.msaa == 4 ? "4x" : "off");
+            break;
+
+        case GDK_KEY_l:
+            state->lights = static_cast<lighting_preset_t>((state->lights + 1) % LIGHTING_PRESET_COUNT);
+            state->settings.lighting = lighting_preset(state->lights);
+            log_gtk("lights " ANSI_BOLD "%s" ANSI_RESET, lighting_preset_name(state->lights));
+            break;
+
+        case GDK_KEY_s:
+            state->shadows = !state->shadows;
+            log_gtk("shadows " ANSI_BOLD "%s" ANSI_RESET, state->shadows ? "on" : "off");
+            break;
+
+        case GDK_KEY_f:
+            state->show_floor = !state->show_floor;
+            log_gtk("floor " ANSI_BOLD "%s" ANSI_RESET, state->show_floor ? "on" : "off");
             break;
 
         case GDK_KEY_t:

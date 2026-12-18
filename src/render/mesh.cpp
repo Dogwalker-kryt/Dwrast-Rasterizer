@@ -169,6 +169,30 @@ size_t orient_consistently(const obj_model *model, std::vector<corner_t> &corner
     return flipped;
 }
 
+/**
+ * @return true when every edge is shared by exactly two triangles that run along it in opposite directions and
+ *         the front faces point out (the enclosed volume is positive)
+ */
+bool closed_and_outward(const obj_model *model, const std::vector<corner_t> &corners, const incidence_t &inc) {
+    const size_t triangle_count = corners.size() / 3;
+    double volume = 0.0;
+    for (size_t t = 0; t < triangle_count; ++t) {
+        const corner_t *c = &corners[t * 3];
+        if (is_degenerate(c)) continue;
+        for (int e = 0; e < 3; ++e) {
+            bool same_direction = false;
+            if (edge_neighbour(corners, inc, static_cast<uint32_t>(t), c[e].v, c[(e + 1) % 3].v, &same_direction) == NONE || same_direction) {
+                return false;
+            }
+        }
+        // 6 times the signed volume of the tetrahedron from the origin to the triangle
+        const vec3f_t p0 = model_position(model, c[0].v);
+        const vec3f_t n = cross(model_position(model, c[1].v), model_position(model, c[2].v));
+        volume += static_cast<double>(p0.x) * n.x + static_cast<double>(p0.y) * n.y + static_cast<double>(p0.z) * n.z;
+    }
+    return triangle_count > 0 && volume > 0.0;
+}
+
 } // namespace
 
 bool mesh_build(const obj_model *model, const material_library_t *library, const float crease_angle, mesh_t *mesh) try {
@@ -274,6 +298,8 @@ bool mesh_build(const obj_model *model, const material_library_t *library, const
         std::swap(corner_normals[t * 3 + 1], corner_normals[t * 3 + 2]);
         mesh->face_normals[t] = scale(mesh->face_normals[t], -1.0f);
     }
+
+    mesh->closed = closed_and_outward(model, corners, inc);
 
     // merge corners with the same position, normal, uv and material, every position keeps a chain of its render vertices
     std::vector<uint32_t> chain_head(position_count, NONE);

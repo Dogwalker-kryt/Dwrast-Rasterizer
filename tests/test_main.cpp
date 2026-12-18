@@ -614,6 +614,10 @@ static void test_threads_match_single() {
         settings.msaa = 4;
         settings_list.push_back(settings);
     }
+    // several colored lights take another path through the shaders
+    render_settings_t studio;
+    studio.lighting = lighting_preset(LIGHTING_STUDIO);
+    settings_list.push_back(studio);
     int cases = 0;
     const int mismatched = compare_threads(mesh, "soup", settings_list, &cases);
     CHECK(mismatched == 0, "threads: %d of %d renders differ from the single threaded one", mismatched, cases);
@@ -657,6 +661,12 @@ static void test_threads_match_single_textured() {
     msaa.shade = SHADE_SMOOTH;
     msaa.msaa = 4;
     settings_list.push_back(msaa);
+    for (const shade_mode_t shade : {SHADE_FLAT, SHADE_SMOOTH}) {
+        render_settings_t studio;
+        studio.shade = shade;
+        studio.lighting = lighting_preset(LIGHTING_STUDIO);
+        settings_list.push_back(studio);
+    }
     int cases = 0;
     const int mismatched = compare_threads(mesh, "textured soup", settings_list, &cases);
     CHECK(mismatched == 0, "threads: %d of %d textured renders differ from the single threaded one", mismatched, cases);
@@ -1049,6 +1059,7 @@ int main() {
     test_hostile_input();
     run_image_tests();
     run_texture_tests();
+    run_lighting_tests();
 
     printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

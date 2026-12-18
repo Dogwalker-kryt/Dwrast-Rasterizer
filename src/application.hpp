@@ -11,6 +11,7 @@
 #include "render/camera.hpp"
 #include "render/mesh.hpp"
 #include "render/renderer.hpp"
+#include "render/shadow_map.hpp"
 #include "log.h"
 #if OPENRAST_HAVE_GTK
 #include <gtk/gtk.h>
@@ -22,6 +23,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+
+// half the side of the -floor square, the model fits into a sphere with radius 1
+constexpr float FLOOR_HALF_SIZE = 3.0f;
+constexpr vec3f_t FLOOR_COLOR = {0.72f, 0.72f, 0.72f};
 
 struct application_t {
     openrast::FB2 *frame_buffer_ = nullptr;
@@ -47,6 +52,11 @@ struct application_t {
     camera_t camera{};
     camera_t home_camera{}; // what R in the window resets to
     render_settings_t settings{};
+    lighting_preset_t lights = LIGHTING_CAMERA; // settings.lighting is this preset
+    bool shadows = false;    // -shadows: the first light casts shadows
+    bool show_floor = false; // -floor: a floor under the model
+    shadow_map_t shadow_map;
+    mesh_t floor_mesh;
     unsigned threads = 0; // 0 = one per cpu core
     std::unique_ptr<renderer_t> renderer;
 
@@ -92,6 +102,34 @@ inline double elapsed_ms(const std::chrono::steady_clock::time_point start) {
 }
 
 /**
+ * @brief texels per side of the shadow map for -shadows: the power of two at or above the shorter side of the view.
+ *        the model fills a bit less than that side, so this is about a texel per pixel or more; twice as many
+ *        texels look the same and cost twice as much
+ */
+inline uint32_t shadow_map_size(const application_t *state) {
+    const uint32_t wanted = std::min(state->width, state->height);
+    uint32_t size = 256;
+    while (size < wanted && size < SHADOW_MAP_MAX_SIZE) size *= 2;
+    return size;
+}
+
+/**
+ * @brief a square floor at height y, side 2 * half, facing up
+ */
+inline mesh_t make_floor(const float y, const float half, const vec3f_t color) {
+    mesh_t floor;
+    floor.positions = {{-half, y, -half}, {-half, y, half}, {half, y, half}, {half, y, -half}};
+    floor.normals.assign(4, {0.0f, 1.0f, 0.0f});
+    floor.colors.assign(4, color);
+    floor.indexes = {0, 1, 2, 0, 2, 3}; // counter clockwise seen from above
+    floor.face_normals.assign(2, {0.0f, 1.0f, 0.0f});
+    floor.face_colors.assign(2, color);
+    floor.uniform_color = true;
+    floor.uniform_rgb = color;
+    return floor;
+}
+
+/**
  * @brief parses state->obj_file_path, builds the render mesh and points the camera at it
  * @note must happen before gtk starts, gtk sets the locale and strtof would break on "1.5" with e.g. de_DE
  */
@@ -131,6 +169,13 @@ inline bool load_model(application_t *state) {
 
     state->has_model = true;
     state->model_matrix = fit_model_matrix(&state->mesh);
+
+    // the floor touches the lowest point of the model
+    float lowest = state->mesh.positions.empty() ? -1.0f : INFINITY;
+    for (const vec3f_t &p : state->mesh.positions) {
+        lowest = std::min(lowest, mat4f_mul_vec4f(&state->model_matrix, {p.x, p.y, p.z, 1.0f}).y);
+    }
+    state->floor_mesh = make_floor(lowest, FLOOR_HALF_SIZE, FLOOR_COLOR);
     state->camera.distance = fit_camera_distance(&state->camera, static_cast<float>(state->width) / static_cast<float>(state->height));
     state->home_camera = state->camera;
 
@@ -193,10 +238,24 @@ inline void draw_triangles(openrast::FB2 *fb) {
  */
 inline void rasterize_frame(application_t *state) {
     if (state->has_model) {
+        render_settings_t settings = state->settings;
+        settings.shadows = nullptr;
+        // the model fits into a sphere with radius 1 around the origin, everything that casts shadows. aimed every
+        // frame, the light may follow the camera
+        if (state->shadows && shadow_map_aim(&state->shadow_map, settings.lighting, 0, state->camera, {0.0f, 0.0f, 0.0f}, 1.0f, shadow_map_size(state))) {
+            state->renderer->render_shadow_map(&state->shadow_map, &state->mesh, &state->model_matrix);
+            settings.shadows = &state->shadow_map;
+        }
+
         // the renderer clears its tiles itself, every thread its own
         const color_t background = BLACK;
         state->renderer->render_mesh(state->frame_buffer_, state->depth_buffer, &state->mesh, &state->model_matrix,
-                                     &state->camera, &state->settings, &background);
+                                     &state->camera, &settings, &background);
+        if (state->show_floor) {
+            const mat4f_t identity = mat4f_identity();
+            state->renderer->render_mesh(state->frame_buffer_, state->depth_buffer, &state->floor_mesh, &identity,
+                                         &state->camera, &settings, nullptr);
+        }
         return;
     }
 
@@ -230,12 +289,13 @@ inline void run_benchmark(application_t *state) {
 
     log_bench(ANSI_BOLD "%u" ANSI_RESET " frames" ANSI_GRAY " (+%u warmup) · " ANSI_RESET
               ANSI_BOLD "%lu × %lu" ANSI_RESET ANSI_GRAY " · " ANSI_RESET "%s" ANSI_GRAY " shading · culling " ANSI_RESET "%s"
-              ANSI_GRAY " · msaa " ANSI_RESET "%s"
+              ANSI_GRAY " · msaa " ANSI_RESET "%s" ANSI_GRAY " · lights " ANSI_RESET "%s" ANSI_GRAY " · shadows " ANSI_RESET "%s%s"
               ANSI_GRAY " · " ANSI_RESET ANSI_BOLD "%u" ANSI_RESET ANSI_GRAY " threads · " ANSI_RESET
               ANSI_BOLD "%zu" ANSI_RESET ANSI_GRAY " triangles per frame" ANSI_RESET,
               frames, warmup_frames, state->width, state->height,
               shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
-              state->settings.msaa == 4 ? "4x" : "off",
+              state->settings.msaa == 4 ? "4x" : "off", lighting_preset_name(state->lights), state->shadows ? "on" : "off",
+              state->show_floor ? ANSI_GRAY " · floor" ANSI_RESET : "",
               state->renderer ? state->renderer->threads() : 1u, frame_triangle_count(state));
 
     for (uint32_t i = 0; i < warmup_frames; ++i) rasterize_frame(state);
