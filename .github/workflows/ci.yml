@@ -69,6 +69,22 @@ jobs:
           ./render_obj_pc models/textured_torus.obj torus_pc.ppm 320 240
           cmp torus.ppm torus_pc.ppm
 
+  release:
+    name: release zip
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libgtk-4-dev
+      # what pushing a v* tag publishes (release.yml), so a broken package script shows up before a release
+      - name: build, test and pack
+        run: make release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openrast-linux-x86_64
+          path: dist/*.zip
+          retention-days: 14
+
   sanitizers:
     name: address and undefined behavior sanitizers
     runs-on: ubuntu-24.04
