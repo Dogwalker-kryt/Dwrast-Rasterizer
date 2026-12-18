@@ -9,6 +9,8 @@
 #include <immintrin.h>
 #include <cstdint>
 
+namespace openrast {
+
 /**
  * @brief 8 texels, channels as floats from 0 to 255
  */
@@ -179,3 +181,5 @@ __always_inline texel8_t texture_sample_trilinear(const texture_t &t, const __m2
     const __m256i level1 = _mm256_min_epi32(_mm256_add_epi32(level0, _mm256_set1_epi32(1)), _mm256_set1_epi32(t.levels - 1));
     return texture_detail::lerp(near, texture_sample_bilinear(t, u, v, level1), fraction);
 }
+
+} // namespace openrast

@@ -24,6 +24,9 @@
 #include <string>
 #include <vector>
 
+// the viewer uses the whole library, and this header is only part of the viewer (it is not installed)
+using namespace openrast;
+
 // half the side of the -floor square, the model fits into a sphere with radius 1
 constexpr float FLOOR_HALF_SIZE = 3.0f;
 constexpr vec3f_t FLOOR_COLOR = {0.72f, 0.72f, 0.72f};

@@ -6,6 +6,8 @@
 #include "lighting.hpp"
 #include <cstring>
 
+namespace openrast {
+
 lighting_t lighting_preset(const lighting_preset_t preset) {
     lighting_t lighting;
 
@@ -63,3 +65,5 @@ bool lighting_preset_parse(const char *name, lighting_preset_t *preset) {
     }
     return false;
 }
+
+} // namespace openrast

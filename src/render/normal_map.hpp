@@ -11,6 +11,8 @@
 
 #include "../image/image.hpp"
 
+namespace openrast {
+
 /**
  * @brief the depth of a bump map: how many texels its white parts lie above the black ones, per 1024 texels of
  *        image size (the square root of width * height), times -bm. a 1024 x 1024 bump map gets 16 texels
@@ -38,3 +40,5 @@ image_t normal_map_from_heights(const image_t &heights, float multiplier);
  *        again, so below 1 the bumps get flatter and above 1 steeper
  */
 image_t normal_map_from_normals(const image_t &normals, float multiplier);
+
+} // namespace openrast

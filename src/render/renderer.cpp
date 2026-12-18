@@ -5,7 +5,9 @@
 
 #include "renderer_detail.hpp"
 
-using namespace openrast::render_detail;
+namespace openrast {
+
+using namespace render_detail;
 
 const char *shade_mode_name(const shade_mode_t mode) {
     switch (mode) {
@@ -263,3 +265,5 @@ void renderer_t::render_mesh(openrast::FB2 *fb, openrast::DB *db, const mesh_t *
             break;
     }
 }
+
+} // namespace openrast

@@ -7,7 +7,6 @@
 
 #include <stdint.h>
 #include <memory.h>
-#include <unistd.h>
 #include <immintrin.h>
 #include <cstdio>
 #include <algorithm>

@@ -27,7 +27,8 @@ SORT_MEMBER_DOCS       = NO
 ENABLE_PREPROCESSING   = YES
 MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES
-PREDEFINED             = __always_inline=inline \
+PREDEFINED             = __cplusplus=201703L \
+                         __always_inline=inline \
                          "__attribute__(x)=" \
                          OPENRAST_HAVE_GTK=1
 

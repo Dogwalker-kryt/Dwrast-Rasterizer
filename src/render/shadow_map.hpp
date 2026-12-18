@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace openrast {
+
 // a shadow map has at most this many texels per side (64 MiB of depth)
 constexpr uint32_t SHADOW_MAP_MAX_SIZE = 4096;
 
@@ -42,3 +44,5 @@ struct shadow_map_t {
  * @return false when the light doesn't exist or has no direction, map then makes no shadows
  */
 bool shadow_map_aim(shadow_map_t *map, const lighting_t &lighting, int light, const camera_t &camera, vec3f_t center, float radius, uint32_t size);
+
+} // namespace openrast

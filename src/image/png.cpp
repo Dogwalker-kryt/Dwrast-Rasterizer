@@ -9,6 +9,8 @@
 #include <cstring>
 #include <new>
 
+namespace openrast {
+
 namespace {
 
 constexpr uint8_t SIGNATURE[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
@@ -334,3 +336,5 @@ bool png_decode(const uint8_t *data, const size_t size, image_t *out, std::strin
 } catch (const std::bad_alloc &) {
     return fail(error, "out of memory while decoding png");
 }
+
+} // namespace openrast

@@ -10,6 +10,8 @@
 #include <new>
 #include <utility>
 
+namespace openrast {
+
 namespace {
 
 constexpr uint32_t NONE = UINT32_MAX;
@@ -486,3 +488,5 @@ bool mesh_load_obj(const char *path, mesh_t *mesh, std::vector<std::string> *war
     if (!built) reason = "out of memory while loading the model";
     return built;
 }
+
+} // namespace openrast

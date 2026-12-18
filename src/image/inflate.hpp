@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <string>
 
+namespace openrast {
+
 /**
  * @brief decompresses a raw deflate stream (rfc 1951)
  * @param out gets the decompressed bytes, out_size is its capacity. a stream that decompresses to more is an error
@@ -26,3 +28,5 @@ bool inflate_raw(const uint8_t *data, size_t size, uint8_t *out, size_t out_size
 bool zlib_decompress(const uint8_t *data, size_t size, uint8_t *out, size_t out_size, size_t *written, std::string *error);
 
 uint32_t adler32(const uint8_t *data, size_t size);
+
+} // namespace openrast

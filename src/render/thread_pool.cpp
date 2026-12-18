@@ -9,6 +9,8 @@
 #include <set>
 #include <string>
 
+namespace openrast {
+
 namespace {
 
 // about 50 to 100 microseconds of spinning on current cpus before a thread gives up and sleeps
@@ -101,3 +103,5 @@ void thread_pool_t::worker_loop(const unsigned index) {
         }
     }
 }
+
+} // namespace openrast

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 
+namespace openrast {
+
 namespace {
 
 vec3f_t cross(const vec3f_t a, const vec3f_t b) {
@@ -75,3 +77,5 @@ bool shadow_map_aim(shadow_map_t *map, const lighting_t &lighting, const int lig
     map->depth.resize(static_cast<size_t>(size) * size);
     return true;
 }
+
+} // namespace openrast

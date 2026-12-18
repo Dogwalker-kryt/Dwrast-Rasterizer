@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdlib>
 
+namespace openrast {
+
 namespace {
 
 int channel(const uint32_t pixel, const int shift) {
@@ -87,3 +89,5 @@ image_t normal_map_from_normals(const image_t &normals, const float multiplier) 
     }
     return out;
 }
+
+} // namespace openrast

@@ -14,6 +14,8 @@
 #include <new>
 #include <vector>
 
+namespace openrast {
+
 namespace {
 
 bool fail(std::string *error, const char *reason) {
@@ -1324,3 +1326,5 @@ bool jpeg_decode(const uint8_t *data, const size_t size, image_t *out, std::stri
 } catch (const std::bad_alloc &) {
     return fail(error, "not enough memory for the jpeg image");
 }
+
+} // namespace openrast

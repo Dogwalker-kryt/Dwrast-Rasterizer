@@ -5,6 +5,9 @@
 #include "../../src/image/image.hpp"
 #include "../../src/render/texture.hpp"
 #include <cstdlib>
+
+using namespace openrast;
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size < 1) return 0;
     image_t image;

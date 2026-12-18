@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <memory>
 
+namespace openrast {
+
 enum shade_mode_t : uint8_t {
     SHADE_FLAT,    // one color per triangle
     SHADE_SMOOTH,  // per pixel lighting with interpolated normals
@@ -95,3 +97,5 @@ private:
     struct state_t;
     std::unique_ptr<state_t> state_;
 };
+
+} // namespace openrast

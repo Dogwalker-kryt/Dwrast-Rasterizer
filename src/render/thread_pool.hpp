@@ -14,6 +14,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace openrast {
+
 /**
  * @brief fixed set of worker threads that run one job at a time on all threads together
  * @note workers spin for a moment after a job before they go to sleep, a frame starts
@@ -101,3 +103,5 @@ private:
     job_fn_t job_fn_ = nullptr;
     void *job_context_ = nullptr;
 };
+
+} // namespace openrast
