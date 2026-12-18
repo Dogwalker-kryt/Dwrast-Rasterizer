@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+namespace openrast {
+
 /**
  * @brief the part of an mtl material the renderer uses
  */
@@ -73,3 +75,5 @@ std::string find_file(const std::string &path);
  * @return false only when out of memory
  */
 bool materials_load(const char *obj_path, const obj_model *model, material_library_t *library, std::vector<std::string> *warnings);
+
+} // namespace openrast

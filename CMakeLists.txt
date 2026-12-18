@@ -45,6 +45,22 @@ option(OPENRAST_INSTALL "Add the install rules (cmake --install)" ${OPENRAST_TOP
 set(OPENRAST_ARCH "native" CACHE STRING
     "-march= for OpenRast: native for the cpu it is built on, x86-64-v3 for any cpu with AVX2 and FMA")
 
+# OpenRast is written for AVX2 and FMA: without them the compiler would fail on every intrinsic, so say it once here
+include(CheckCXXSourceCompiles)
+string(MAKE_C_IDENTIFIER "OPENRAST_ARCH_HAS_AVX2_FMA_${OPENRAST_ARCH}" OPENRAST_ARCH_CHECK)
+set(CMAKE_REQUIRED_FLAGS "-march=${OPENRAST_ARCH}")
+check_cxx_source_compiles("
+#if !defined(__AVX2__) || !defined(__FMA__)
+#error no AVX2 or FMA
+#endif
+int main() { return 0; }
+" ${OPENRAST_ARCH_CHECK})
+unset(CMAKE_REQUIRED_FLAGS)
+if(NOT ${OPENRAST_ARCH_CHECK})
+    message(FATAL_ERROR "OpenRast needs AVX2 and FMA, which -march=${OPENRAST_ARCH} doesn't turn on. With native, "
+        "this CPU doesn't have them: -DOPENRAST_ARCH=x86-64-v3 builds for CPUs that do")
+endif()
+
 # the library: everything except the window
 set(OPENRAST_CORE_SOURCES
     src/rasterizer/vector/vec.c
@@ -91,7 +107,11 @@ target_compile_options(openrast_core PRIVATE ${OPENRAST_COMPILE_OPTIONS} PUBLIC 
 target_link_libraries(openrast_core PUBLIC Threads::Threads)
 
 if(OPENRAST_BUILD_APP)
-    add_executable(openrast src/main.cpp)
+    # compiled for any x86-64 CPU and without the AVX2 flags of openrast_core, so it can say that the CPU lacks them
+    add_library(openrast_cpu_check OBJECT src/cpu_check.cpp)
+    target_compile_options(openrast_cpu_check PRIVATE -Wall -Wextra -Wpedantic -O2 -march=x86-64 -mtune=generic)
+
+    add_executable(openrast src/main.cpp $<TARGET_OBJECTS:openrast_cpu_check>)
     target_compile_definitions(openrast PRIVATE OPENRAST_VERSION="${PROJECT_VERSION}")
     target_compile_options(openrast PRIVATE ${OPENRAST_COMPILE_OPTIONS})
     target_link_libraries(openrast PRIVATE openrast::core)

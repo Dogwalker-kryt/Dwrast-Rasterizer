@@ -17,6 +17,8 @@
 #include <sstream>
 #include <strings.h>
 
+namespace openrast {
+
 namespace {
 
 std::vector<std::string> split_blank(const std::string &line) {
@@ -326,3 +328,5 @@ bool materials_load(const char *obj_path, const obj_model *model, material_libra
     *library = material_library_t{};
     return false;
 }
+
+} // namespace openrast

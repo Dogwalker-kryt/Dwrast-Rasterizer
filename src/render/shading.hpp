@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstdint>
 
+namespace openrast {
+
 /**
  * @brief a directional light in view space, ready for shading
  * @note the viewer is treated as infinitely far away, so the half vector is the same for every pixel
@@ -503,3 +505,5 @@ struct normal_shader_t {
         );
     }
 };
+
+} // namespace openrast

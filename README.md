@@ -123,7 +123,7 @@ make gtk MODEL=path/to/your.obj
 
 The executable is `build/openrast`.
 
-The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. `-DOPENRAST_ARCH=x86-64-v3` builds for any CPU with AVX2 and FMA instead.
+The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. `-DOPENRAST_ARCH=x86-64-v3` builds for any CPU with AVX2 and FMA instead. On a CPU without AVX2 or FMA, the program stops with a message that says which one is missing instead of crashing, and `cmake` already stops when `native` would build for such a CPU.
 
 ## Use as a library
 
@@ -132,25 +132,25 @@ Everything except the window is the static library `openrast::core`. One header 
 ```cpp
 #include <openrast.hpp>
 
-mesh_t mesh;
+openrast::mesh_t mesh;
 std::string error;
-if (!mesh_load_obj("model.obj", &mesh, nullptr, &error)) { /* error says why */ }
+if (!openrast::mesh_load_obj("model.obj", &mesh, nullptr, &error)) { /* error says why */ }
 
-const mat4f_t model_matrix = fit_model_matrix(&mesh);
-camera_t camera;
-camera.distance = fit_camera_distance(&camera, 1920.0f / 1080.0f);
+const mat4f_t model_matrix = openrast::fit_model_matrix(&mesh);
+openrast::camera_t camera;
+camera.distance = openrast::fit_camera_distance(&camera, 1920.0f / 1080.0f);
 
 openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
 openrast::DB *db = openrast::create_DB(1920, 1080);
-renderer_t renderer(0); // one thread per physical core
-render_settings_t settings;
+openrast::renderer_t renderer(0); // one thread per physical core
+openrast::render_settings_t settings;
 settings.msaa = 4;
 const color_t background = 0xFF202830;
 renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
 openrast::write_ppm_FB2(fb, "model.ppm");
 ```
 
-[examples/render_obj.cpp](examples/render_obj.cpp) is this as a complete program, [docs/api.md](docs/api.md) has more. There are three ways to get the library into your project:
+Everything is in namespace `openrast`, except the parts written in C (vectors, matrices, the OBJ parser), whose names have prefixes. [examples/render_obj.cpp](examples/render_obj.cpp) is this as a complete program, [docs/api.md](docs/api.md) has more. There are three ways to get the library into your project:
 
 **As a part of your CMake project**, with `add_subdirectory()` or `FetchContent`. Only the library is built then, without the program, the tests and the window, and `cmake --install` of your project leaves OpenRast out (`-DOPENRAST_INSTALL=ON` puts it in):
 
@@ -363,6 +363,7 @@ src/
 ├── openrast.hpp                    # The library's one header to include
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark
 ├── main.cpp                        # CLI parsing and application startup
+├── cpu_check.cpp                   # Stops the program with a message on CPUs without AVX2 or FMA
 ├── gtkui/                          # GTK4 window, input handling and real-time loop
 ├── obj_parser/                     # Wavefront OBJ loader
 ├── image/                          # PNG, JPEG, TGA and PNM decoders, inflate

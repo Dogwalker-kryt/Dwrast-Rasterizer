@@ -9,13 +9,15 @@ running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#r
 
 ## Where to start
 
+The C++ names are in namespace `openrast`, which the tables and the text here leave out (see Conventions at the end).
+
 | Task | Look at |
 | --- | --- |
 | Draw a mesh | `renderer_t` and `renderer_t::render_mesh()` in `render/renderer.hpp`, `render_settings_t` |
 | Load a model | `mesh_load_obj()` and `mesh_t` in `render/mesh.hpp`; step by step `obj_load()` in `obj_parser/obj_parser.h`, `materials_load()` in `render/material.hpp`, `mesh_build()` |
 | Place the camera | `camera_t`, `fit_model_matrix()`, `fit_camera_distance()`, `camera_orbit()` in `render/camera.hpp` |
-| Color and depth buffers | `openrast::FB2`, `openrast::DB`, `openrast::create_FB2()`, `openrast::write_ppm_FB2()` in `rasterizer/Framebuffer/Framebuffer.hpp` |
-| Rasterize a triangle yourself | `openrast::simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
+| Color and depth buffers | `FB2`, `DB`, `create_FB2()`, `write_ppm_FB2()` in `rasterizer/Framebuffer/Framebuffer.hpp` |
+| Rasterize a triangle yourself | `simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
 | Lights | `lighting_t`, `directional_light_t`, `lighting_preset()` in `render/lighting.hpp`, `render_settings_t::lighting` |
 | Shadows | `shadow_map_t`, `shadow_map_aim()` in `render/shadow_map.hpp`, `renderer_t::render_shadow_map()` |
 | Normal maps | `material_t::normal_image`, `normal_map_from_heights()`, `normal_map_from_normals()` in `render/normal_map.hpp`, `mesh_t::tangents`, `render_settings_t::normal_maps` |
@@ -34,21 +36,21 @@ This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -ppm 
 
 bool render_to_ppm(const char *obj_path, const char *ppm_path, std::string *error) {
     // obj_load(), materials_load() and mesh_build() in one call
-    mesh_t mesh;
+    openrast::mesh_t mesh;
     std::vector<std::string> warnings; // textures that could not be loaded, unknown materials, ...
-    if (!mesh_load_obj(obj_path, &mesh, &warnings, error)) return false;
+    if (!openrast::mesh_load_obj(obj_path, &mesh, &warnings, error)) return false;
 
     // the model in a unit sphere at the origin, the camera far enough back to see all of it
-    const mat4f_t model_matrix = fit_model_matrix(&mesh);
-    camera_t camera;
-    camera.distance = fit_camera_distance(&camera, 1920.0f / 1080.0f);
+    const mat4f_t model_matrix = openrast::fit_model_matrix(&mesh);
+    openrast::camera_t camera;
+    camera.distance = openrast::fit_camera_distance(&camera, 1920.0f / 1080.0f);
 
     openrast::FB2 *fb = openrast::create_FB2(1920, 1080);
     openrast::DB *db = openrast::create_DB(1920, 1080);
-    renderer_t renderer(0);           // one thread per physical core
-    render_settings_t settings;       // smooth shading, trilinear filtering, no culling
-    settings.msaa = 4;                // smooth edges
-    const color_t background = BLACK;
+    openrast::renderer_t renderer(0);     // one thread per physical core
+    openrast::render_settings_t settings; // smooth shading, trilinear filtering, no culling
+    settings.msaa = 4;                    // smooth edges
+    const color_t background = openrast::BLACK;
     renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
 
     const bool written = openrast::write_ppm_FB2(fb, ppm_path);
@@ -81,7 +83,7 @@ follows the camera, with its direction in view space (x right, y up, z toward th
 that casts shadows, draw those meshes into it, then hand it to `render_mesh()`:
 
 ```cpp
-render_settings_t settings;
+openrast::render_settings_t settings;
 settings.lighting.ambient = {0.2f, 0.2f, 0.25f};
 settings.lighting.count = 2;
 settings.lighting.lights[0].direction = {0.4f, 1.0f, 0.3f};  // world space: high up, a bit to the right
@@ -90,8 +92,8 @@ settings.lighting.lights[1].direction = {-1.0f, 0.2f, 0.5f}; // view space: from
 settings.lighting.lights[1].diffuse = {0.2f, 0.25f, 0.4f};   // a weak blue fill light without a highlight
 settings.lighting.lights[1].specular = {0.0f, 0.0f, 0.0f};
 
-shadow_map_t shadow_map; // keep it, it reuses its memory
-if (shadow_map_aim(&shadow_map, settings.lighting, 0, camera, {0.0f, 0.0f, 0.0f}, 1.0f, 1024)) {
+openrast::shadow_map_t shadow_map; // keep it, it reuses its memory
+if (openrast::shadow_map_aim(&shadow_map, settings.lighting, 0, camera, {0.0f, 0.0f, 0.0f}, 1.0f, 1024)) {
     renderer.render_shadow_map(&shadow_map, &mesh, &model_matrix); // once for every mesh that casts shadows
     settings.shadows = &shadow_map;
 }
@@ -112,14 +114,14 @@ tangents. Smooth shading uses them unless `render_settings_t::normal_maps` is fa
 put the image into the library and point the material at it before `mesh_build()`:
 
 ```cpp
-image_t heights;                                       // white is high, black is low
+openrast::image_t heights; // white is high, black is low
 std::string error;
-if (image_load("bumps.png", &heights, &error)) {
-    library.images.push_back(normal_map_from_heights(heights, 1.0f)); // the multiplier is -bm
+if (openrast::image_load("bumps.png", &heights, &error)) {
+    library.images.push_back(openrast::normal_map_from_heights(heights, 1.0f)); // the multiplier is -bm
     library.image_paths.push_back("bumps.png");
     library.materials[0].normal_image = static_cast<int>(library.images.size()) - 1;
 }
-mesh_build(&model, &library, MESH_DEFAULT_CREASE_ANGLE, &mesh);
+openrast::mesh_build(&model, &library, openrast::MESH_DEFAULT_CREASE_ANGLE, &mesh);
 ```
 
 A normal map image (`normal_map_from_normals()`) has to follow OpenGL's convention: green points up in the image,
@@ -127,7 +129,11 @@ toward where v of the OBJ file grows. Maps made for DirectX have green the other
 
 ## Conventions
 
-- Colors are `uint32_t` in ARGB order (`0xAARRGGBB`), images and framebuffers store rows from the top.
+- The C++ types, functions and constants are in namespace `openrast`. The parts written in C keep their global names:
+  the vectors and matrices (`vec3f_t`, `vec3f_add()`, `mat4f_t`, ...), the OBJ parser (`obj_load()`, `obj_model`, ...),
+  the triangle types of the core (`vertex_t`, `triangle_t`) and `color_t`.
+- Colors are `color_t` (`uint32_t`) in ARGB order (`0xAARRGGBB`), images and framebuffers store rows from the top.
+  C++ gets named colors and `COLOR(r, g, b)` as constants (`openrast::RED`), C gets them as macros.
 - Matrices (`mat4f_t`) are row major with column vectors, `m[row][col]`, and follow OpenGL: the camera looks down −z,
   NDC z goes from −1 at the near plane to 1 at the far plane.
 - Screen space is in pixels with the origin at the top left; pixel (x, y) has its center at (x + 0.5, y + 0.5).

@@ -6,6 +6,8 @@
 #include "inflate.hpp"
 #include <cstring>
 
+namespace openrast {
+
 namespace {
 
 constexpr int MAX_CODE_BITS = 15;
@@ -363,3 +365,5 @@ bool zlib_decompress(const uint8_t *data, const size_t size, uint8_t *out, const
     }
     return true;
 }
+
+} // namespace openrast

@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <vector>
 
+namespace openrast {
+
 enum texture_filter_t : uint8_t {
     FILTER_NEAREST,   // the closest texel of the full size image, blocky up close and noisy far away
     FILTER_BILINEAR,  // 4 texels of the full size image blended, smooth up close, still noisy far away
@@ -51,3 +53,5 @@ texture_t texture_white();
  *        it leaves their normals exactly as they are
  */
 texture_t texture_flat_normal();
+
+} // namespace openrast

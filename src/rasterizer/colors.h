@@ -3,9 +3,44 @@
 /**
  * @file
  * @brief the ARGB color type, named colors and small color helpers
+ * @note C++ gets the named colors and COLOR() as constants in namespace openrast, so they can't clash with other
+ *       code. C, which has no namespaces, gets them as macros
  */
 
 #include <stdint.h>
+
+typedef uint32_t color_t;
+typedef color_t argb_t;
+
+#ifdef __cplusplus
+
+namespace openrast {
+
+// named colors, 0xAARRGGBB
+inline constexpr color_t WHITE = 0xFFFFFFFF;
+inline constexpr color_t BLACK = 0xFF000000;
+inline constexpr color_t RED = 0xFFFF0000;
+inline constexpr color_t GREEN = 0xFF00FF00;
+inline constexpr color_t BLUE = 0xFF0000FF;
+inline constexpr color_t YELLOW = 0xFFFFFF00;
+inline constexpr color_t CYAN = 0xFF00FFFF;
+inline constexpr color_t MAGENTA = 0xFFFF00FF;
+inline constexpr color_t ORANGE = 0xFFFFA500;
+inline constexpr color_t PURPLE = 0xFF800080;
+inline constexpr color_t LIGHT_GRAY = 0xFFD3D3D3;
+inline constexpr color_t DARK_GRAY = 0xFFA9A9A9;
+inline constexpr color_t TRANSPARENT = 0x00000000;
+
+/**
+ * @brief an opaque color from r, g and b, each from 0 to 255
+ */
+constexpr color_t COLOR(const uint32_t r, const uint32_t g, const uint32_t b) {
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+} // namespace openrast
+
+#else
 
 #define WHITE 0xFFFFFFFF
 #define BLACK 0xFF000000
@@ -23,8 +58,7 @@
 
 #define COLOR(r, g, b) (0xFF000000 | ((r) << 16) | ((g) << 8) | (b))
 
-typedef uint32_t color_t;
-typedef color_t argb_t;
+#endif
 
 /**
  * @brief multiplies r, g and b by intensity (clamped to [0, 1]), alpha stays the same
@@ -38,23 +72,3 @@ static inline color_t color_scale(const color_t color, float intensity) {
 
     return (color & 0xFF000000) | (r << 16) | (g << 8) | b;
 }
-
-static inline const char *reset(void)   { return "\033[0m"; }
-static inline const char *red(void)     { return "\033[31m"; }
-static inline const char *green(void)   { return "\033[32m"; }
-static inline const char *yellow(void)  { return "\033[33m"; }
-static inline const char *blue(void)    { return "\033[34m"; }
-static inline const char *magenta(void) { return "\033[35m"; }
-static inline const char *cyan(void)    { return "\033[36m"; }
-static inline const char *bold(void)    { return "\033[1m"; }
-static inline const char *inverse(void) { return "\033[7m"; }
-
-#define RESET_ANSI   reset()
-#define RED_ANSI     red()
-#define GREEN_ANSI   green()
-#define YELLOW_ANSI  yellow()
-#define BLUE_ANSI    blue()
-#define MAGENTA_ANSI magenta()
-#define CYAN_ANSI    cyan()
-#define BOLD_ANSI    bold()
-#define INVERSE_ANSI inverse()

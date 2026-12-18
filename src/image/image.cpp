@@ -10,6 +10,8 @@
 #include <cstring>
 #include <new>
 
+namespace openrast {
+
 namespace {
 
 bool fail(std::string *error, const char *reason) {
@@ -286,3 +288,5 @@ bool image_load(const char *path, image_t *out, std::string *error) try {
 } catch (const std::bad_alloc &) {
     return fail(error, "out of memory while reading the image");
 }
+
+} // namespace openrast

@@ -40,25 +40,25 @@ int main(int argc, char **argv) {
     }
 
     // the model, its materials and textures
-    mesh_t mesh;
+    openrast::mesh_t mesh;
     std::vector<std::string> warnings;
     std::string error;
-    if (!mesh_load_obj(argv[1], &mesh, &warnings, &error)) {
+    if (!openrast::mesh_load_obj(argv[1], &mesh, &warnings, &error)) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
     for (const std::string &warning : warnings) std::fprintf(stderr, "warning: %s\n", warning.c_str());
 
     // scaled into a unit sphere at the origin, the camera far enough back to see all of it
-    const mat4f_t model_matrix = fit_model_matrix(&mesh);
-    camera_t camera;
-    camera.distance = fit_camera_distance(&camera, static_cast<float>(width) / static_cast<float>(height));
+    const mat4f_t model_matrix = openrast::fit_model_matrix(&mesh);
+    openrast::camera_t camera;
+    camera.distance = openrast::fit_camera_distance(&camera, static_cast<float>(width) / static_cast<float>(height));
 
     openrast::FB2 *fb = openrast::create_FB2(width, height);
     openrast::DB *db = openrast::create_DB(width, height);
 
-    renderer_t renderer(0); // one thread per physical core
-    render_settings_t settings;
+    openrast::renderer_t renderer(0); // one thread per physical core
+    openrast::render_settings_t settings;
     settings.msaa = 4; // smooth edges
     const color_t background = 0xFF202830;
     renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);

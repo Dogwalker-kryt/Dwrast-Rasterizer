@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+namespace openrast {
+
 /**
  * @brief indexed triangle mesh ready for rendering, built once from an obj_model
  * @note every render vertex is a unique (position, normal, uv, material) combination, so vertices on hard edges,
@@ -83,3 +85,5 @@ constexpr float MESH_DEFAULT_CREASE_ANGLE = 1.0471976f;
  * @warning numbers are parsed with strtof, so the LC_NUMERIC locale must be "C", see obj_parse_file()
  */
 bool mesh_load_obj(const char *path, mesh_t *mesh, std::vector<std::string> *warnings = nullptr, std::string *error = nullptr);
+
+} // namespace openrast

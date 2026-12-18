@@ -45,8 +45,9 @@ flowchart TD
 
 | Path | Role |
 | --- | --- |
-| `src/openrast.hpp` | The header a program that uses the library includes; the library is everything below except `src/main.cpp`, `src/application.hpp` and `src/gtkui/` |
+| `src/openrast.hpp` | The header a program that uses the library includes; the library is everything below except `src/main.cpp`, `src/cpu_check.cpp`, `src/application.hpp` and `src/gtkui/` |
 | `src/main.cpp` | Command line parsing, creates the buffers and the renderer, starts the window or renders once |
+| `src/cpu_check.cpp` | Stops the program with a message on a CPU without AVX2 or FMA, before anything else of it runs. It is compiled for any x86-64 CPU |
 | `src/application.hpp` | Application state, `load_model()`, `rasterize_frame()`, `run_benchmark()` |
 | `src/obj_parser/` | Wavefront OBJ parser, written in C |
 | `src/render/material.*` | MTL parsing, finding texture files on disk, loading them |

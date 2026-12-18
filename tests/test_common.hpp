@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cstring>
 
+// the tests use the whole library
+using namespace openrast;
+
 extern int g_checks;
 extern int g_failures;
 

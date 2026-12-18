@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <cmath>
 
+namespace openrast {
+
 /**
  * @brief orbit camera, looks at target from distance
  * @note angles are in radians, the model gets scaled to fit a sphere with radius 1 around the origin
@@ -121,3 +123,5 @@ inline mat4f_t fit_model_matrix(const mesh_t *mesh) {
 
     return mat4f_mul(mat4f_scale(scale), mat4f_translate(-center.x, -center.y, -center.z));
 }
+
+} // namespace openrast

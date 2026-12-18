@@ -6,6 +6,8 @@
 #include "texture.hpp"
 #include <algorithm>
 
+namespace openrast {
+
 namespace {
 
 uint32_t average4(const uint32_t a, const uint32_t b, const uint32_t c, const uint32_t d) {
@@ -153,3 +155,5 @@ texture_t texture_flat_normal() {
     flat.pixels = {0xFF8080FFu};
     return texture_build(flat);
 }
+
+} // namespace openrast

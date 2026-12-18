@@ -7,6 +7,8 @@
 
 #include "../rasterizer/vector/vec.h"
 
+namespace openrast {
+
 constexpr int MAX_LIGHTS = 4;
 
 /**
@@ -51,3 +53,5 @@ const char *lighting_preset_name(lighting_preset_t preset);
  * @return false if name isn't one of "camera", "sun", "studio"
  */
 bool lighting_preset_parse(const char *name, lighting_preset_t *preset);
+
+} // namespace openrast

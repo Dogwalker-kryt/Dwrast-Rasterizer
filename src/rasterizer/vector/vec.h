@@ -19,6 +19,9 @@
 
 #ifdef __cplusplus
 extern "C" {
+// C++ has no restrict, so it is __restrict here and whatever it was before again at the end of this header
+#pragma push_macro("restrict")
+#undef restrict
 #endif
 
 #define restrict __restrict
@@ -495,5 +498,6 @@ static inline vec4f_t vec4f_scale(const vec4f_t a, const float t) {
 }
 
 #ifdef __cplusplus
+#pragma pop_macro("restrict")
 }
 #endif

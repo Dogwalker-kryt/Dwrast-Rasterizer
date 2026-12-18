@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+namespace openrast {
+
 /**
  * @brief decoded image, rows from the top, packed ARGB like the framebuffer
  */
@@ -56,3 +58,5 @@ bool image_decode(const uint8_t *data, size_t size, const char *name, image_t *o
  * @brief reads the whole file and decodes it
  */
 bool image_load(const char *path, image_t *out, std::string *error);
+
+} // namespace openrast
