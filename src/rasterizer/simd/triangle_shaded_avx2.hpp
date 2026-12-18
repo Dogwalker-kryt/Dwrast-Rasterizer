@@ -398,6 +398,19 @@ struct shader_derivatives<Shader, std::void_t<decltype(Shader::DERIVATIVES)>> {
 };
 
 /**
+ * @brief a shader that has static constexpr bool DEPTH_ONLY = true only gets the depth written, no color
+ */
+template <typename Shader, typename = void>
+struct shader_depth_only {
+    static constexpr bool value = false;
+};
+
+template <typename Shader>
+struct shader_depth_only<Shader, std::void_t<decltype(Shader::DEPTH_ONLY)>> {
+    static constexpr bool value = Shader::DEPTH_ONLY;
+};
+
+/**
  * @brief the pixel loop of fill_triangle_shaded(), Edges computes the edge values of a row for every sample
  *        (per_sample_edges_t or center_offset_edges_t)
  * @tparam S samples per pixel, 1 or MSAA_SAMPLES
@@ -536,6 +549,7 @@ inline void fill_triangle_core(const sample_target_t &target, const raster_trian
                 if (_mm256_testz_si256(any_pass, any_pass)) continue;
 
                 for (int s = 0; s < S; ++s) _mm256_maskstore_ps(target.depth + static_cast<size_t>(s) * target.plane + index, pass[s], z[s]);
+                if constexpr (shader_depth_only<Shader>::value) continue;
 
                 // msaa shades once per pixel: at the center when the triangle covers it, so the inside of a triangle looks
                 // just like without msaa, else at the first sample that passed, so it never shades outside the triangle.
@@ -612,7 +626,8 @@ inline void fill_triangle_core(const sample_target_t &target, const raster_trian
  * @param area from triangle_area_exact(), either winding gets filled, must not be 0
  * @param bounds from triangle_pixel_bounds() (with MSAA_REACH for msaa), must lie inside the target
  * @param shader __m256i shade(const __m256 *varyings) const, returns 8 packed ARGB colors.
- *        it only runs for pixels that passed the depth test
+ *        it only runs for pixels that passed the depth test. with static constexpr bool DEPTH_ONLY = true it
+ *        never runs and only the depth gets written, target.color can be null then
  * @note the edge functions are computed exactly (in float for small triangles, in double for big ones), so
  *       the top left rule works: triangles sharing edges or vertices never leave a gap or draw a pixel (or sample) twice
  * @note the result of a pixel never depends on bounds, so splitting the screen into tiles gives the same image

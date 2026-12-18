@@ -97,7 +97,8 @@ def knot(f, N, M, p=2, q=3, r=0.35):
             b = ((i + 1) % N) * M + j + 1
             c = ((i + 1) % N) * M + (j + 1) % M + 1
             d = i * M + (j + 1) % M + 1
-            f.write(f"f {a} {b} {c} {d}\n")
+            # counter clockwise seen from outside the tube
+            f.write(f"f {a} {d} {c} {b}\n")
 
 
 # ---- textures, written without any image library ----

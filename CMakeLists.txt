@@ -50,7 +50,11 @@ set(OPENRAST_CORE_SOURCES
     src/rasterizer/vector/vec.c
     src/obj_parser/obj_parser.c
     src/render/mesh.cpp
+    src/render/lighting.cpp
     src/render/renderer.cpp
+    src/render/renderer_textured.cpp
+    src/render/renderer_textured_shadows.cpp
+    src/render/shadow_map.cpp
     src/render/thread_pool.cpp
     src/render/material.cpp
     src/render/texture.cpp
@@ -105,6 +109,7 @@ if(OPENRAST_BUILD_TESTS)
         tests/test_main.cpp
         tests/test_image.cpp
         tests/test_texture.cpp
+        tests/test_lighting.cpp
     )
     target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
     target_link_libraries(openrast_tests PRIVATE openrast::core)
@@ -136,6 +141,7 @@ if(OPENRAST_INSTALL)
             PATTERN "gtkui" EXCLUDE
             PATTERN "application.hpp" EXCLUDE
             PATTERN "log.h" EXCLUDE
+            PATTERN "renderer_detail.hpp" EXCLUDE
     )
     install(FILES ${PROJECT_BINARY_DIR}/generated/openrast_version.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/openrast)
     install(EXPORT openrastTargets NAMESPACE openrast:: DESTINATION ${OPENRAST_CMAKE_DIR})

@@ -18,8 +18,9 @@ flowchart TD
         tex --> fit["fit_model_matrix(), fit_camera_distance()<br/>render/camera.hpp"]
     end
 
-    subgraph frame["Every frame: renderer_t::render_mesh(), render/renderer.cpp"]
-        setup["frame setup<br/>MVP, normal matrix, light"] --> vtx["vertex stage<br/>transform_vertices()"]
+    subgraph frame["Every frame: renderer_t::render_mesh(), render/renderer.cpp, renderer_detail.hpp"]
+        smap["render_shadow_map(): depth seen from the light<br/>same pipeline, depth only"] -.->|shadows| setup
+        setup["frame setup<br/>MVP, normal matrix, lights"] --> vtx["vertex stage<br/>transform_vertices()"]
         vtx --> walk["triangle walk<br/>walk_triangles(): reject, clip_triangle()"]
         walk -->|1 thread| direct["direct_sink_t: draw right away"]
         walk -->|n threads or msaa| bin["bin_sink_t: sort into 32 / 64 px tiles"]
@@ -53,8 +54,12 @@ flowchart TD
 | `src/render/texture.*`, `texture_sample.hpp` | Mipmapped textures and the AVX2 samplers |
 | `src/render/mesh.*` | Turns the parsed OBJ into a render mesh |
 | `src/render/camera.hpp` | Orbit camera, view and projection matrices, fitting the model into view |
-| `src/render/renderer.*` | The frame: vertex stage, clipping, binning, tiles, threads |
-| `src/render/shading.hpp` | Light, Blinn-Phong and the per-pixel shaders |
+| `src/render/renderer.*` | `renderer_t`: sets up a frame and picks the policy of the shade mode |
+| `src/render/renderer_detail.hpp` | The frame: vertex stage, clipping, binning, tiles, threads, the policies |
+| `src/render/renderer_textured*.cpp` | Compile the textured draws, without and with shadows, in parallel with `renderer.cpp` |
+| `src/render/lighting.*` | Ambient light, directional lights and the lighting presets |
+| `src/render/shadow_map.*` | Shadow maps: aiming one at the scene from a light |
+| `src/render/shading.hpp` | Lights in view space, Blinn-Phong, shadow lookups and the per-pixel shaders |
 | `src/render/thread_pool.*` | Persistent worker threads |
 | `src/rasterizer/simd/triangle_shaded_avx2.hpp` | The rasterizer: exact edge functions, depth test, interpolation |
 | `src/rasterizer/Framebuffer/` | `FB2` color buffer, `DB` depth buffer, PPM output |
@@ -69,7 +74,7 @@ flowchart TD
 | --- | --- |
 | Model space | Coordinates as in the file |
 | World space | After the model matrix: `fit_model_matrix()` moves the model's center to the origin and scales it into a sphere of radius 1 |
-| View space | Right-handed, the camera looks down −z. The light is defined here, so it moves with the camera |
+| View space | Right-handed, the camera looks down −z. Lights that follow the camera are defined here, the others in world space |
 | Clip space | After the projection, OpenGL style (`mat4f_perspective()`) |
 | NDC | x, y, z in [−1, 1] after dividing by w; z = −1 is the near plane |
 | Screen space | Pixels, origin top left, y down. Pixel (x, y) has its center at (x + 0.5, y + 0.5) |
@@ -118,12 +123,14 @@ For programs that use the library, `mesh_load_obj()` does steps 1 to 3 in one ca
 
 ## A frame
 
-Everything below is `renderer_t::render_mesh()` in `src/render/renderer.cpp`.
+Everything below is `renderer_t::render_mesh()` in `src/render/renderer.cpp`, which uses the parts in
+`src/render/renderer_detail.hpp`.
 
 ### Setup
 
-`frame_t` collects what the triangle stage needs: the model-view-projection matrix, the normal matrix, the light and
-half the viewport size. The model matrix only scales uniformly and the view only rotates and translates, so the normal
+`frame_t` collects what the triangle stage needs: the model-view-projection matrix, the normal matrix, the lights
+turned into view space (`lights_in_view()`) and half the viewport size; with shadows also the matrices from model space
+into the shadow map. The model matrix only scales uniformly and the view only rotates and translates, so the normal
 matrix is the upper 3 × 3 of the model-view matrix with the scale divided out; normals stay unit length without a
 matrix inverse.
 
@@ -137,6 +144,7 @@ which is kept between frames so a frame doesn't allocate:
 - **Screen coordinates**, unless the vertex is behind the near plane: x and y in pixels, **snapped to 1/16 pixel**
   (`snap_to_subpixel()`), NDC z for the depth test and 1 / w for perspective correction.
 - **View-space normals**, when the shading mode needs them.
+- **Shadow map coordinates**, with shadows: texel x, y and depth as the light sees the vertex (see [Shadows](#shadows)).
 
 With several threads the vertices are transformed in blocks of 4096.
 
@@ -243,14 +251,19 @@ separate calls are anti-aliased too.
 
 ### Shading
 
-A *policy* in `renderer.cpp` (`flat_policy_t`, `smooth_policy_t`, `textured_flat_policy_t`, `textured_smooth_policy_t`,
+A *policy* in `renderer_detail.hpp` (`flat_policy_t`, `smooth_policy_t`, `textured_flat_policy_t`, `textured_smooth_policy_t`,
 `normals_policy_t`) says which varyings a mode needs per vertex and builds the shader for a triangle. The shaders are
 in `src/render/shading.hpp`. The rasterizer is a template over the shader, so every mode compiles into its own
 pixel loop without virtual calls.
 
-- **Light** (`default_light()`): one directional light from the upper right, defined in view space so it moves with
-  the camera, plus ambient light. Ambient 0.15, diffuse 0.85, a white specular highlight of 0.35 · (n·h)^32.
-  The viewer counts as infinitely far away, so the half vector h is the same for every pixel.
+- **Lights** (`lighting_t` in `src/render/lighting.hpp`): ambient light plus up to 4 directional lights, each with a
+  diffuse and a specular color per channel. A surface gets ambient · color + Σ diffuse · max(n·l, 0) · color +
+  Σ specular · max(n·h, 0)^32. The viewer counts as infinitely far away, so the half vector h of a light is the same
+  for every pixel. A light either follows the camera (its direction is in view space) or stays in the world; every
+  frame `lights_in_view()` turns all of them into view space. The default is one white light from the upper right
+  that follows the camera, ambient 0.15, diffuse 0.85, specular 0.35. `light8_t` computes the light for 8 pixels: the
+  default case, one light with the same value in every channel, is inlined; any other gets its own loop over the
+  lights and channels, kept out of line so it doesn't slow the fill loop of the default case.
 - **Flat**: lit once per triangle with the face normal and face color; the shader returns a constant.
 - **Smooth**: Blinn-Phong per pixel with the interpolated normal. Instead of normalizing the normal, the two dot
   products are scaled by its inverse length (`_mm256_rsqrt_ps`).
@@ -262,6 +275,36 @@ pixel loop without virtual calls.
 
 `pack_rgb()` clamps the result to [0, 1] and turns NaN into 0 before converting it to bytes, since converting NaN to
 an integer is undefined behavior.
+
+### Shadows
+
+A shadow map is the depth of the scene as one directional light sees it. `shadow_map_aim()`
+(`src/render/shadow_map.cpp`) points an orthographic view along the light at a sphere that holds everything that
+casts shadows (the viewer uses the unit sphere the model is fitted into) and stores the matrix from world space to
+texels. `renderer_t::render_shadow_map()` draws meshes into it with the same vertex stage, clipping, binning, threads
+and rasterizer as a frame, but with a shader that has no color (`depth_only_shader_t`): the fill loop stops after
+the depth test and store. For closed meshes (`mesh_t::closed`: every edge is shared by two triangles that run along
+it in opposite directions, and the front faces point outward) it skips the back faces. That changes no shadow: a ray
+from the light enters a closed mesh through a front face before it can reach a back face, so the nearest depth
+always belongs to a front face.
+
+When `render_settings_t::shadows` is set, the vertex stage gives every vertex 3 more varyings, its texel x, y and
+depth in the map. They are affine in world space, so with perspective-correct interpolation they are exact at every
+pixel. `shadow8_t` then compares each pixel's depth with the 4 texels around it, counts the ones outside the map as
+lit and blends the 4 results bilinearly (percentage-closer filtering): a shadow edge becomes a soft step one texel
+wide instead of a stair of texels.
+
+The map stores flat steps where the surface is tilted, so a surface would shadow itself in stripes (shadow acne).
+Two things prevent that: before the vertex is projected into the map it moves 1.5 texels along its normal, toward the
+side that faces the light, and the comparison allows one texel of depth. The offset along the normal grows with the
+texel size and keeps surfaces clean that the light only grazes, where a depth bias alone would have to be so large
+that shadows come loose from the objects that cast them (peter panning). The tests render planes at many angles and a
+sphere at several map sizes and check that no lit pixel gets darker.
+
+The shadow only blocks the light the map was made for: the shaders keep that light apart from the others and
+multiply its diffuse and specular terms by how lit the pixel is. With flat shading a triangle's color is computed
+with and without that light, and each pixel blends between the two. The policies are templates over whether there
+are shadows, so a frame without them runs the same code as before.
 
 ### Threads
 

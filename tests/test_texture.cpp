@@ -87,7 +87,7 @@ void test_derivatives(const char *name, const uint32_t W, const uint32_t H, cons
     const float v[3] = {7.0f, 3.0f, 11.0f};
 
     float x[3], y[3];
-    raster_triangle_t<3> tri{};
+    raster_triangle_t<derivative_probe_t::VARYINGS> tri{};
     for (int k = 0; k < 3; ++k) {
         x[k] = openrast::simd::snap_to_subpixel(px[k]);
         y[k] = openrast::simd::snap_to_subpixel(py[k]);

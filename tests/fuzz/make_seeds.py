@@ -47,7 +47,7 @@ def main():
     inputs = [(open(p, "rb").read(), mtl) for p in sorted(glob.glob(os.path.join(DATA, "**", "*.obj"), recursive=True))]
     inputs += [(m, SMALL_MTL) for m in SMALL_MODELS]
     for obj, mtl_text in inputs:
-        for flags in (0x00, 0x23, 0x5A, 0x81, 0xFF):
+        for flags in (0x00, 0x23, 0x5A, 0x81, 0xFF, 0x16, 0x87):  # 0x5A, 0x16 and 0x87 with shadows
             with open(os.path.join(OUT, "model", "%03d" % models), "wb") as f:
                 f.write(bytes([flags]) + obj + b"\0" + mtl_text)
             models += 1

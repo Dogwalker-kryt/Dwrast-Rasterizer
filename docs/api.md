@@ -1,8 +1,8 @@
 # OpenRast API reference
 
 OpenRast renders Wavefront OBJ models on the CPU: one mesh with its materials and textures, a perspective camera,
-clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading, on all cores with
-AVX2. This reference lists every type and function with its comment. How they work together, from the `.obj` file to
+clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading with up to 4
+colored lights and shadows, on all cores with AVX2. This reference lists every type and function with its comment. How they work together, from the `.obj` file to
 the finished image, is described in
 [docs/architecture.md](https://github.com/Dogwalker-kryt/OpenRast/blob/main/docs/architecture.md); building and
 running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#readme).
@@ -16,7 +16,9 @@ running the program in the [README](https://github.com/Dogwalker-kryt/OpenRast#r
 | Place the camera | `camera_t`, `fit_model_matrix()`, `fit_camera_distance()`, `camera_orbit()` in `render/camera.hpp` |
 | Color and depth buffers | `openrast::FB2`, `openrast::DB`, `openrast::create_FB2()`, `openrast::write_ppm_FB2()` in `rasterizer/Framebuffer/Framebuffer.hpp` |
 | Rasterize a triangle yourself | `openrast::simd::fill_triangle_shaded()` in `rasterizer/simd/triangle_shaded_avx2.hpp` |
-| Shading | `light_t`, `default_light()` and the shaders in `render/shading.hpp` |
+| Lights | `lighting_t`, `directional_light_t`, `lighting_preset()` in `render/lighting.hpp`, `render_settings_t::lighting` |
+| Shadows | `shadow_map_t`, `shadow_map_aim()` in `render/shadow_map.hpp`, `renderer_t::render_shadow_map()` |
+| Shading | The shaders in `render/shading.hpp` |
 | Textures | `texture_t`, `texture_build()` in `render/texture.hpp`, the samplers in `render/texture_sample.hpp` |
 | Decode images | `image_load()`, `image_decode()` and `image_t` in `image/image.hpp` |
 | Threads | `thread_pool_t` in `render/thread_pool.hpp` |
@@ -69,6 +71,37 @@ Several meshes go into one image with several `render_mesh()` calls: the first w
 `nullptr`. A call for a small mesh costs about as much as with one thread, the other threads only start when there is
 enough to draw. With MSAA the renderer keeps its samples between those calls, so the edges between the meshes are smooth too;
 draw into `fb` yourself only after the last call, because the renderer can't see such changes.
+
+## Lights and shadows
+
+`render_settings_t::lighting` holds the ambient light and up to `MAX_LIGHTS` (4) directional lights. A light either
+follows the camera, with its direction in view space (x right, y up, z toward the viewer), or stays in the world.
+`lighting_preset()` gives the viewer's presets. Shadows need a `shadow_map_t`: aim it at a sphere around everything
+that casts shadows, draw those meshes into it, then hand it to `render_mesh()`:
+
+```cpp
+render_settings_t settings;
+settings.lighting.ambient = {0.2f, 0.2f, 0.25f};
+settings.lighting.count = 2;
+settings.lighting.lights[0].direction = {0.4f, 1.0f, 0.3f};  // world space: high up, a bit to the right
+settings.lighting.lights[0].follow_camera = false;
+settings.lighting.lights[1].direction = {-1.0f, 0.2f, 0.5f}; // view space: from the left of the viewer
+settings.lighting.lights[1].diffuse = {0.2f, 0.25f, 0.4f};   // a weak blue fill light without a highlight
+settings.lighting.lights[1].specular = {0.0f, 0.0f, 0.0f};
+
+shadow_map_t shadow_map; // keep it, it reuses its memory
+if (shadow_map_aim(&shadow_map, settings.lighting, 0, camera, {0.0f, 0.0f, 0.0f}, 1.0f, 1024)) {
+    renderer.render_shadow_map(&shadow_map, &mesh, &model_matrix); // once for every mesh that casts shadows
+    settings.shadows = &shadow_map;
+}
+renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
+renderer.render_mesh(fb, db, &floor, &floor_matrix, &camera, &settings, nullptr); // receives them too
+```
+
+Only the light the map was aimed with casts shadows, in flat and smooth shading. The map can be kept between frames
+while that light stays in the world and the meshes that cast shadows don't move; aim it again (which empties it) and
+redraw it when they do, or when the light follows the camera and the camera moves. A map with as many texels per side
+as the shorter side of the image has pixels gives sharp shadows when the sphere about fills the view.
 
 ## Conventions
 

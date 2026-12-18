@@ -7,6 +7,8 @@ OUTPUT_DIRECTORY       = build-docs
 
 INPUT                  = src docs/api.md
 FILE_PATTERNS          = *.h *.hpp *.c *.cpp
+# the inside of renderer_t, not part of the library's interface
+EXCLUDE_SYMBOLS        = openrast::render_detail
 RECURSIVE              = YES
 USE_MDFILE_AS_MAINPAGE = docs/api.md
 STRIP_FROM_PATH        = src

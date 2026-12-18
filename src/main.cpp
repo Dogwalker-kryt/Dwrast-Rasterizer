@@ -39,6 +39,9 @@ void print_usage() {
         "  -filter <mode>     texture filter: nearest, bilinear or trilinear (default trilinear)\n"
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
         "  -msaa <1|4>        samples per pixel, 4 smooths the edges (default 1)\n"
+        "  -lights <preset>   camera (one light moving with the camera), sun or studio (three colored lights)\n"
+        "  -shadows           the first light casts shadows\n"
+        "  -floor             a floor under the model, catches the shadows\n"
         "  -threads <n>       render threads, 0 = one per cpu core (default 0)\n"
         "  -bench <frames>    render frames during one camera turn and print frame times\n"
         "  -yaw <degrees>     turn the camera around the model (default 34.4)\n"
@@ -53,6 +56,8 @@ void print_usage() {
         "  1 2 3      flat / smooth / normals          m   next shading mode\n"
         "  c          back face culling                r   reset camera\n"
         "  t          next texture filter              a   msaa (smooth edges) on / off\n"
+        "  l          next lights                      s   shadows on / off\n"
+        "  f          floor on / off\n"
         "  q, esc     quit\n"
         "\n",
         WIDTH, HEIGHT);
@@ -167,6 +172,18 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
             }
             state->settings.msaa = static_cast<uint8_t>(samples);
             ++i;
+        } else if (is("-lights")) {
+            if (!need_value("camera, sun or studio")) return false;
+            if (!lighting_preset_parse(value, &state->lights)) {
+                log_error("unknown lights " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (camera, sun or studio)" ANSI_RESET, value);
+                return false;
+            }
+            state->settings.lighting = lighting_preset(state->lights);
+            ++i;
+        } else if (is("-shadows")) {
+            state->shadows = true;
+        } else if (is("-floor")) {
+            state->show_floor = true;
         } else if (is("-threads")) {
             unsigned long threads = 0;
             if (!need_value("a thread count")) return false;
@@ -244,11 +261,13 @@ int run(application_t *state, const int argc, char **argv) {
 
     if (state->has_model) {
         state->renderer = std::make_unique<renderer_t>(state->threads);
-        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s" ANSI_GRAY " · msaa " ANSI_RESET "%s",
+        log_info("shading       " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " · back face culling " ANSI_RESET "%s%s%s" ANSI_GRAY " · msaa " ANSI_RESET "%s"
+                 ANSI_GRAY " · lights " ANSI_RESET "%s" ANSI_GRAY " · shadows " ANSI_RESET "%s%s",
                  shade_mode_name(state->settings.shade), state->settings.cull_backfaces ? "on" : "off",
                  state->mesh.textured() ? ANSI_GRAY " · texture filter " ANSI_RESET : "",
                  state->mesh.textured() ? texture_filter_name(state->settings.filter) : "",
-                 state->settings.msaa == 4 ? "4x" : "off");
+                 state->settings.msaa == 4 ? "4x" : "off", lighting_preset_name(state->lights), state->shadows ? "on" : "off",
+                 state->show_floor ? ANSI_GRAY " · floor" ANSI_RESET : "");
         log_info("threads       " ANSI_BOLD "%u" ANSI_RESET "%s", state->renderer->threads(),
                  state->renderer->threads() > 1 ? ANSI_GRAY " · screen split into 32 or 64 px tiles" ANSI_RESET : "");
     }
