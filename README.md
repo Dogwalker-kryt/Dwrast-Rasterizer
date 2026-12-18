@@ -123,7 +123,7 @@ make gtk MODEL=path/to/your.obj
 
 The executable is `build/openrast`.
 
-The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. `-DOPENRAST_ARCH=x86-64-v3` builds for any CPU with AVX2 and FMA instead.
+The project is compiled with AVX2, FMA3, and `-march=native`; the resulting binary requires AVX2/FMA3 and is tuned for the machine used to build it. It may not run on older or different CPUs. `-DOPENRAST_ARCH=x86-64-v3` builds for any CPU with AVX2 and FMA instead. On a CPU without AVX2 or FMA, the program stops with a message that says which one is missing instead of crashing, and `cmake` already stops when `native` would build for such a CPU.
 
 ## Use as a library
 
@@ -363,6 +363,7 @@ src/
 ├── openrast.hpp                    # The library's one header to include
 ├── application.hpp                 # Application state, model loading, frame rendering, benchmark
 ├── main.cpp                        # CLI parsing and application startup
+├── cpu_check.cpp                   # Stops the program with a message on CPUs without AVX2 or FMA
 ├── gtkui/                          # GTK4 window, input handling and real-time loop
 ├── obj_parser/                     # Wavefront OBJ loader
 ├── image/                          # PNG, JPEG, TGA and PNM decoders, inflate
