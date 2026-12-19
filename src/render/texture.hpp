@@ -15,8 +15,13 @@ enum texture_filter_t : uint8_t {
     FILTER_NEAREST,   // the closest texel of the full size image, blocky up close and noisy far away
     FILTER_BILINEAR,  // 4 texels of the full size image blended, smooth up close, still noisy far away
     FILTER_TRILINEAR, // bilinear in the two mip levels that fit the pixel size, blended
+    FILTER_ANISOTROPIC, // up to TEXTURE_MAX_ANISOTROPY trilinear samples along the pixel's footprint, sharp at
+                        // grazing angles where trilinear blurs
     FILTER_COUNT
 };
+
+// the most trilinear samples anisotropic filtering takes for one pixel
+constexpr int TEXTURE_MAX_ANISOTROPY = 16;
 
 // a 16384 px wide image has 15 levels
 constexpr int TEXTURE_MAX_LEVELS = 16;

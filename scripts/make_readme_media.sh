@@ -99,17 +99,17 @@ if wanted filtering; then
     inputs=()
     graph=""
     k=0
-    for filter in nearest bilinear trilinear; do
+    for filter in nearest bilinear trilinear anisotropic; do
         # rendered taller and cut, so that the plane fills the picture instead of an empty sky
         "$BIN" -obj models/checker_plane.obj -w 296 -h 300 -yaw 20 -pitch 12 -zoom 0.25 -filter "$filter" \
             -ppm "$WORK/$filter.ppm" >/dev/null
         inputs+=(-i "$WORK/$filter.ppm")
         pad=""
-        [ "$filter" != trilinear ] && pad=",pad=298:200:0:0:0x2a2a2a"
+        [ "$filter" != anisotropic ] && pad=",pad=298:200:0:0:0x2a2a2a"
         graph+="[$k:v]crop=296:200:0:82,$(label "$filter")$pad[p$k];"
         k=$((k + 1))
     done
-    ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph}[p0][p1][p2]hstack=inputs=3" -frames:v 1 "$OUT/filtering.png"
+    ffmpeg -v error -y "${inputs[@]}" -filter_complex "${graph}[p0][p1][p2][p3]hstack=inputs=4" -frames:v 1 "$OUT/filtering.png"
     echo "wrote $OUT/filtering.png ($(du -k "$OUT/filtering.png" | cut -f1) KiB)"
 fi
 

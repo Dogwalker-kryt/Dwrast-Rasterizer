@@ -385,6 +385,129 @@ void test_samplers() {
 }
 
 /**
+ * @brief trilinear filtering of one channel in double, the lod clamped like the sampler does it
+ */
+double reference_trilinear(const texture_t &t, double lod, const double u, const double v, const int c) {
+    lod = std::min(std::max(lod, 0.0), static_cast<double>(t.levels - 1));
+    const int level0 = static_cast<int>(lod);
+    const int level1 = std::min(level0 + 1, t.levels - 1);
+    const double near = reference_bilinear(t, level0, u, v, c);
+    return near + (reference_bilinear(t, level1, u, v, c) - near) * (lod - level0);
+}
+
+/**
+ * @brief anisotropic filtering: how many samples, from which level and along which axis, for footprints of known
+ *        shape; the samples against trilinear ones in double; one sample is exactly trilinear; and derivatives that
+ *        are 0, nan or infinite get one sample and a color that makes sense
+ */
+void test_anisotropic() {
+    const texture_t t = texture_build(random_image(64, 64, 7));
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> angle_dist(0.0, 6.283185307179586);
+    std::uniform_real_distribution<float> coord(-2.0f, 3.0f);
+    // long axis / short axis, away from whole numbers so that rounding errors can't change the count
+    const double ratios[] = {1.3, 1.9, 3.3, 3.9, 7.2, 7.8, 15.4, 40.0};
+
+    int wrong_counts = 0;
+    int wrong_axes = 0;
+    double worst_lod = 0.0;
+    double worst_color = 0.0;
+    for (int round = 0; round < 400; ++round) {
+        alignas(32) float us[8], vs[8], dudx[8], dvdx[8], dudy[8], dvdy[8];
+        int expected_count[8];
+        double expected_lod[8];
+        bool x_is_major[8];
+        for (int i = 0; i < 8; ++i) {
+            const double ratio = ratios[(round + i) % 8];
+            const double length = std::ldexp(0.75, static_cast<int>(rng() % 7)); // the long axis, 0.75 to 48 texels
+            const double angle = angle_dist(rng);
+            // the long axis at angle, the short one across it, as steps of u and v of the 64 x 64 texture
+            const float long_u = static_cast<float>(length * std::cos(angle) / 64.0);
+            const float long_v = static_cast<float>(length * std::sin(angle) / 64.0);
+            const float short_u = static_cast<float>(-length / ratio * std::sin(angle) / 64.0);
+            const float short_v = static_cast<float>(length / ratio * std::cos(angle) / 64.0);
+            x_is_major[i] = rng() % 2 == 0;
+            dudx[i] = x_is_major[i] ? long_u : short_u;
+            dvdx[i] = x_is_major[i] ? long_v : short_v;
+            dudy[i] = x_is_major[i] ? short_u : long_u;
+            dvdy[i] = x_is_major[i] ? short_v : long_v;
+            expected_count[i] = std::min(static_cast<int>(std::ceil(ratio)), TEXTURE_MAX_ANISOTROPY);
+            expected_lod[i] = std::log2(std::max(length / expected_count[i], length / ratio));
+            us[i] = coord(rng);
+            vs[i] = coord(rng);
+        }
+        const __m256 u = texture_wrap(_mm256_load_ps(us));
+        const __m256 v = texture_wrap(_mm256_load_ps(vs));
+        const anisotropy8_t a = texture_anisotropy(t, _mm256_load_ps(dudx), _mm256_load_ps(dvdx), _mm256_load_ps(dudy), _mm256_load_ps(dvdy));
+        const texel8_t s = texture_sample_anisotropic(t, u, v, _mm256_load_ps(dudx), _mm256_load_ps(dvdx), _mm256_load_ps(dudy), _mm256_load_ps(dvdy));
+
+        for (int i = 0; i < 8; ++i) {
+            const int count = static_cast<int>(lane(a.count, i));
+            wrong_counts += count != expected_count[i];
+            wrong_axes += lane(a.axis_u, i) != (x_is_major[i] ? dudx[i] : dudy[i]) || lane(a.axis_v, i) != (x_is_major[i] ? dvdx[i] : dvdy[i]);
+            worst_lod = std::max(worst_lod, std::fabs(lane(a.lod, i) - expected_lod[i]));
+            // the samples it should have taken with that count, level and axis, in double
+            for (int c = 0; c < 3; ++c) {
+                double sum = 0.0;
+                for (int k = 0; k < count; ++k) {
+                    const double offset = (k + 0.5) / count - 0.5;
+                    double su = lane(u, i) + offset * lane(a.axis_u, i);
+                    double sv = lane(v, i) + offset * lane(a.axis_v, i);
+                    su -= std::floor(su);
+                    sv -= std::floor(sv);
+                    sum += reference_trilinear(t, lane(a.lod, i), su, sv, c);
+                }
+                worst_color = std::max(worst_color, std::fabs(texel_channel(s, i, c) - sum / count));
+            }
+        }
+    }
+    CHECK(wrong_counts == 0, "anisotropic: %d footprints got the wrong number of samples", wrong_counts);
+    CHECK(wrong_axes == 0, "anisotropic: %d footprints got the wrong axis", wrong_axes);
+    CHECK(worst_lod < 0.002, "anisotropic: lod off by %g", worst_lod);
+    CHECK(worst_color < 0.02, "anisotropic: samples off by %g", worst_color);
+
+    // a round footprint, both axes the same length: one sample, bit for bit what trilinear gives
+    int different = 0;
+    for (int round = 0; round < 200; ++round) {
+        alignas(32) float us[8], vs[8], steps[8];
+        for (int i = 0; i < 8; ++i) {
+            steps[i] = std::ldexp(1.0f + static_cast<float>(rng() % 1000) / 1000.0f, static_cast<int>(rng() % 10) - 10);
+            us[i] = coord(rng);
+            vs[i] = coord(rng);
+        }
+        const __m256 u = texture_wrap(_mm256_load_ps(us));
+        const __m256 v = texture_wrap(_mm256_load_ps(vs));
+        const __m256 step = _mm256_load_ps(steps);
+        const __m256 zero = _mm256_setzero_ps();
+        const texel8_t aniso = texture_sample_anisotropic(t, u, v, step, zero, zero, step);
+        const texel8_t tri = texture_sample_trilinear(t, u, v, texture_lod(t, step, zero, zero, step));
+        for (int i = 0; i < 8; ++i) {
+            for (int c = 0; c < 3; ++c) different += texel_channel(aniso, i, c) != texel_channel(tri, i, c);
+        }
+    }
+    CHECK(different == 0, "anisotropic: %d channels of round footprints differ from trilinear", different);
+
+    // nothing, nan, infinite, too big to square, too small to square: one sample. only u changing: a line, as many
+    // samples as there can be
+    alignas(32) const float odd_dudx[8] = {0.0f, NAN, INFINITY, -INFINITY, 1e30f, -1e-30f, 0.0f, 3.0f};
+    alignas(32) const float odd_dvdy[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, NAN, 0.0f};
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 u = _mm256_set1_ps(0.3f);
+    const __m256 v = _mm256_set1_ps(0.7f);
+    const anisotropy8_t a = texture_anisotropy(t, _mm256_load_ps(odd_dudx), zero, zero, _mm256_load_ps(odd_dvdy));
+    const texel8_t s = texture_sample_anisotropic(t, u, v, _mm256_load_ps(odd_dudx), zero, zero, _mm256_load_ps(odd_dvdy));
+    for (int i = 0; i < 8; ++i) {
+        const float expected = i == 7 ? static_cast<float>(TEXTURE_MAX_ANISOTROPY) : 1.0f;
+        CHECK(lane(a.count, i) == expected, "anisotropic: du/dx %g, dv/dy %g gives %g samples, expected %g", odd_dudx[i], odd_dvdy[i],
+              lane(a.count, i), expected);
+        for (int c = 0; c < 3; ++c) {
+            const double value = texel_channel(s, i, c);
+            CHECK(value >= 0.0 && value <= 255.0, "anisotropic: du/dx %g, dv/dy %g gives channel %d = %g", odd_dudx[i], odd_dvdy[i], c, value);
+        }
+    }
+}
+
+/**
  * @brief every level a different gray, so the result tells which levels got used and how much of each.
  *        10 levels, the ones past 7 come from the second half of the level tables
  */
@@ -902,6 +1025,7 @@ void run_texture_tests() {
     test_mip_levels();
     test_wrap();
     test_samplers();
+    test_anisotropic();
     test_level_lookup();
     test_mtl_parse();
     test_obj_materials();

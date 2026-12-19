@@ -39,7 +39,7 @@ void print_usage() {
         "  -w, -width <px>    framebuffer width (default %d)\n"
         "  -h, -height <px>   framebuffer height (default %d)\n"
         "  -shade <mode>      flat, smooth or normals (default smooth)\n"
-        "  -filter <mode>     texture filter: nearest, bilinear or trilinear (default trilinear)\n"
+        "  -filter <mode>     texture filter: nearest, bilinear, trilinear or anisotropic (default trilinear)\n"
         "  -normalmaps <on|off>  the normal and bump maps of the materials, in smooth shading (default on)\n"
         "  -cull              skip triangles that face away, faster but only right for closed models\n"
         "  -msaa <1|4>        samples per pixel, 4 smooths the edges (default 1)\n"
@@ -166,9 +166,9 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
             }
             ++i;
         } else if (is("-filter")) {
-            if (!need_value("nearest, bilinear or trilinear")) return false;
+            if (!need_value("nearest, bilinear, trilinear or anisotropic")) return false;
             if (!texture_filter_parse(value, &state->settings.filter)) {
-                log_error("unknown texture filter " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (nearest, bilinear or trilinear)" ANSI_RESET, value);
+                log_error("unknown texture filter " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (nearest, bilinear, trilinear or anisotropic)" ANSI_RESET, value);
                 return false;
             }
             ++i;

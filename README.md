@@ -23,7 +23,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Clipping in clip space against the near plane and a guard band; triangles fully outside the view are rejected early
 - Shading modes: flat (per face), smooth (per-pixel Blinn-Phong with interpolated normals) and normals (view-space normals as colors); two-sided lighting, optional back-face culling
 - **Lights and shadows**: ambient light and up to 4 directional lights, each with its own diffuse and specular color, fixed in the world or moving with the camera; presets `camera`, `sun` and `studio` (`-lights`). One light can cast shadows (`-shadows`): the renderer draws the depth seen from the light into a shadow map with the same rasterizer, and every pixel looks it up with 2 × 2 bilinear filtering (percentage-closer filtering). An offset along the normal keeps surfaces from shadowing themselves (no shadow acne). `-floor` puts a floor under the model to catch them.
-- **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear or trilinear filtering. The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
+- **Textures**: MTL materials (`Kd`, `map_Kd` with its `-s` and `-o` options), repeating textures with mipmaps, nearest, bilinear, trilinear or anisotropic filtering (up to 16 samples along the pixel's footprint). The mip level comes from exact per-pixel derivatives of the texture coordinates, computed from the edge functions instead of from differences between neighbouring pixels.
 - **Normal maps**: `norm`, `map_Bump` and `bump` with `-bm`, in tangent space (green points up, as in Blender and OpenGL). Gray bump maps hold heights and get turned into normal maps when they are loaded. Tangents per vertex come from the texture coordinates; vertices where a texture is mirrored are kept apart, so mirrored halves light correctly. A flat normal map changes no pixel.
 - Image decoders written from scratch, no libraries: PNG (every color type and bit depth, interlaced, own inflate), TGA (raw and RLE; true color, gray and color mapped), PNM (P2, P3, P5, P6) and JPEG (baseline and progressive, any whole-number chroma subsampling, CMYK; pixels identical to libjpeg-turbo; AVX2 inverse DCT and color conversion, a 12 MP photo takes about 70 ms on one core)
 - **Multithreaded**: the screen is split into 32 or 64 px tiles; threads first sort ranges of triangles into the tiles they touch, then draw whole tiles, heaviest first. The image is bit-for-bit the same as single-threaded. Small meshes drawn one call each, like the objects of a scene, stay cheap: such a call skips the empty tiles and doesn't wake the other threads.
@@ -40,9 +40,9 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 
 <p align="center"><img src="docs/media/shading.gif" alt="The same torus turning, drawn with flat, smooth and normals shading side by side"></p>
 
-**Texture filtering** on a checkerboard that reaches into the distance (`-filter nearest|bilinear|trilinear`), OpenRast's own pixels without scaling. Far away many texels fall into one pixel: nearest and bilinear pick a few of them and the checkers turn into moiré, trilinear reads a smaller mip level where they are already averaged.
+**Texture filtering** on a checkerboard that reaches into the distance (`-filter nearest|bilinear|trilinear|anisotropic`), OpenRast's own pixels without scaling. Far away many texels fall into one pixel: nearest and bilinear pick a few of them and the checkers turn into moiré, trilinear reads a smaller mip level where they are already averaged. But a pixel there covers a long, thin strip of the texture, and trilinear picks its level for the long side, so it blurs the checkers across too. Anisotropic filtering takes several samples along the strip, each from a sharper level, and keeps them.
 
-<p align="center"><img src="docs/media/filtering.png" alt="A checkerboard plane with nearest, bilinear and trilinear filtering; the first two show moiré in the distance, trilinear fades to an even gray"></p>
+<p align="center"><img src="docs/media/filtering.png" alt="A checkerboard plane with nearest, bilinear, trilinear and anisotropic filtering; the first two show moiré in the distance, trilinear blurs it to gray, anisotropic keeps the checkers sharp much farther"></p>
 
 **Anti-aliasing** (`-msaa 4`): where the tubes of the knot cross, every pixel scaled up three times. Without MSAA a pixel takes the color of whatever covers its center; with it, of 4 samples at the corners of a rotated square, so edges get in-between shades.
 
@@ -207,7 +207,7 @@ The model spins until you drag it. The window title shows the shading mode, the 
 | `1` `2` `3` | Flat, smooth or normals shading |
 | `m` | Next shading mode |
 | `c` | Toggle back-face culling |
-| `t` | Next texture filter (nearest, bilinear, trilinear) |
+| `t` | Next texture filter (nearest, bilinear, trilinear, anisotropic) |
 | `a` | Toggle 4× MSAA (smooth edges) |
 | `n` | Toggle normal maps |
 | `l` | Next lights (camera, sun, studio) |
@@ -243,7 +243,7 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-width <pixels>` | `-w <pixels>` | Framebuffer width (default 1000). |
 | `-height <pixels>` | `-h <pixels>` | Framebuffer height (default 500). |
 | `-shade <mode>` | — | `flat`, `smooth` or `normals` (default `smooth`). |
-| `-filter <mode>` | — | Texture filter: `nearest`, `bilinear` or `trilinear` (default `trilinear`). |
+| `-filter <mode>` | — | Texture filter: `nearest`, `bilinear`, `trilinear` or `anisotropic` (default `trilinear`). |
 | `-cull` | — | Skip triangles facing away. Faster, but only correct for closed models. |
 | `-msaa <samples>` | — | `1` or `4` samples per pixel; 4 smooths the edges (default 1). |
 | `-normalmaps <on\|off>` | — | Use the bump and normal maps of the materials in smooth shading (default `on`). |
@@ -273,7 +273,7 @@ Average frame times of `make bench` on an AMD Ryzen AI 9 HX 370 (12 cores, 24 th
 | textured torus, 4.1k triangles, bilinear | 1920 × 1080 | 4.9 ms | 1.0 ms |
 | textured torus, 4.1k triangles, trilinear | 1920 × 1080 | 7.3 ms | 1.3 ms |
 
-Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one.
+Texture sampling costs about as much per pixel as the rest of the pipeline together: at 1080p a textured surface with trilinear filtering takes roughly three times as long as a plain one. Anisotropic filtering takes more samples only where a surface is seen at an angle: a frame of the textured torus at 1080p takes about 1.3 times as long as with trilinear, the checkerboard of the filter picture above (1280 × 720) about 1.7 times and the bumpy torus, whose normal map gets filtered the same way, about 1.6 times (4 cores of a cloud VM).
 
 Many small meshes in separate `render_mesh()` calls cost about 12 µs per call for a 12-triangle cube at 1280 × 720 on 4 threads, about as much as on one thread; a scene of 200 such objects adds about 2.4 ms. With MSAA a call costs about 21 µs.
 
@@ -377,7 +377,7 @@ src/
 │   ├── mesh.*                      # OBJ -> render mesh: triangulation, normals, winding, materials, dedupe
 │   ├── material.*                  # MTL parsing, finding and loading the textures
 │   ├── texture.*                   # Mipmapped textures
-│   ├── texture_sample.hpp          # AVX2 nearest, bilinear and trilinear sampling
+│   ├── texture_sample.hpp          # AVX2 nearest, bilinear, trilinear and anisotropic sampling
 │   ├── camera.hpp                  # Orbit camera, view and projection matrices
 │   ├── lighting.*                  # Lights, ambient light and the lighting presets
 │   ├── normal_map.*                # Bump and normal maps into the normal maps the shaders read

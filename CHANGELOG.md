@@ -11,6 +11,8 @@ Each version's section is also the text of its GitHub release.
   zlib's default level, and a 1080p frame takes about 100 ms
 - `p` in the viewer saves a screenshot, `openrast-<date>-<time>.png` in the working directory
 - `examples/render_obj` writes a PNG, or a PPM when the file name ends in `.ppm`
+- Anisotropic texture filtering, `-filter anisotropic` or `t` in the viewer: up to 16 trilinear samples along the
+  long axis of a pixel's footprint, so textures seen at a grazing angle stay sharp where trilinear blurs them
 
 ## 0.1.0 - 2026-12-18
 

@@ -380,6 +380,16 @@ struct phong_shader_t {
 };
 
 /**
+ * @brief texture_sample_anisotropic() kept out of line: it is big, and inlined into the textured shaders it would make
+ *        their fill loop slower with the other filters too
+ * @param ddx, ddy the derivatives of u and v
+ */
+__attribute__((noinline)) inline texel8_t sample_anisotropic(const texture_t &t, const __m256 u, const __m256 v, const __m256 *ddx,
+                                                             const __m256 *ddy) {
+    return texture_sample_anisotropic(t, u, v, ddx[0], ddx[1], ddy[0], ddy[1]);
+}
+
+/**
  * @brief a texture times the surface color, lit per triangle (flat) or per pixel (Smooth)
  * @note varyings: normal xyz when Smooth, then the tangent xyz with NormalMap, then u v, then rgb when VertexColor,
  *       then the shadow map coordinates when Shadow. u and v are in image space: (0, 0) is the top left corner of
@@ -418,6 +428,8 @@ struct textured_shader_t {
         texel8_t texel;
         if (filter == FILTER_TRILINEAR) {
             texel = texture_sample_trilinear(*texture, u, v, texture_lod(*texture, ddx[0], ddx[1], ddy[0], ddy[1]));
+        } else if (filter == FILTER_ANISOTROPIC) {
+            texel = sample_anisotropic(*texture, u, v, ddx, ddy);
         } else if (filter == FILTER_BILINEAR) {
             texel = texture_sample_bilinear(*texture, u, v, _mm256_setzero_si256());
         } else {
@@ -448,6 +460,8 @@ struct textured_shader_t {
                 texel8_t t;
                 if (filter == FILTER_TRILINEAR) {
                     t = texture_sample_trilinear(*normal_map, u, v, texture_lod(*normal_map, ddx[0], ddx[1], ddy[0], ddy[1]));
+                } else if (filter == FILTER_ANISOTROPIC) {
+                    t = sample_anisotropic(*normal_map, u, v, ddx, ddy);
                 } else if (filter == FILTER_BILINEAR) {
                     t = texture_sample_bilinear(*normal_map, u, v, _mm256_setzero_si256());
                 } else {

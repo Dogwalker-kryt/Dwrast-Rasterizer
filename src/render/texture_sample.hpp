@@ -2,11 +2,12 @@
 
 /**
  * @file
- * @brief avx2 texture sampling: nearest, bilinear, trilinear, and the mip level from the derivatives
+ * @brief avx2 texture sampling: nearest, bilinear, trilinear, anisotropic, and the mip level from the derivatives
  */
 
 #include "texture.hpp"
 #include <immintrin.h>
+#include <cmath>
 #include <cstdint>
 
 namespace openrast {
@@ -180,6 +181,86 @@ __always_inline texel8_t texture_sample_trilinear(const texture_t &t, const __m2
 
     const __m256i level1 = _mm256_min_epi32(_mm256_add_epi32(level0, _mm256_set1_epi32(1)), _mm256_set1_epi32(t.levels - 1));
     return texture_detail::lerp(near, texture_sample_bilinear(t, u, v, level1), fraction);
+}
+
+/**
+ * @brief how anisotropic filtering samples a pixel: count trilinear samples at lod, spread along the axis
+ */
+struct anisotropy8_t {
+    __m256 count;          // a whole number from 1 to TEXTURE_MAX_ANISOTROPY
+    __m256 lod;
+    __m256 axis_u, axis_v; // the long axis of the footprint in u and v, 0 where the footprint isn't finite
+};
+
+/**
+ * @brief a pixel covers an ellipse of the texture, long and thin where the surface is seen at a grazing angle. its
+ *        long axis gets count = long / short samples, rounded up and at most TEXTURE_MAX_ANISOTROPY, each from the
+ *        level that fits one part of the axis, but not smaller than the short axis
+ * @param dudx etc how much u and v change from one pixel to the next
+ */
+__always_inline anisotropy8_t texture_anisotropy(const texture_t &t, const __m256 dudx, const __m256 dvdx, const __m256 dudy,
+                                                 const __m256 dvdy) {
+    // the two axes in texels, as texture_lod() has them
+    const __m256 w = _mm256_set1_ps(static_cast<float>(t.width));
+    const __m256 h = _mm256_set1_ps(static_cast<float>(t.height));
+    const __m256 ax = _mm256_mul_ps(dudx, w);
+    const __m256 ay = _mm256_mul_ps(dvdx, h);
+    const __m256 bx = _mm256_mul_ps(dudy, w);
+    const __m256 by = _mm256_mul_ps(dvdy, h);
+    const __m256 length_x = _mm256_fmadd_ps(ax, ax, _mm256_mul_ps(ay, ay));
+    const __m256 length_y = _mm256_fmadd_ps(bx, bx, _mm256_mul_ps(by, by));
+    const __m256 major = _mm256_max_ps(length_x, length_y);
+    const __m256 minor = _mm256_min_ps(length_x, length_y);
+
+    // 0 / 0 gives nan, which max turns into 1 (it returns its second operand); a footprint that is infinite or nan
+    // anywhere gets one sample, where the pixel is
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 finite = _mm256_cmp_ps(_mm256_add_ps(length_x, length_y), _mm256_set1_ps(INFINITY), _CMP_LT_OQ);
+    __m256 count = _mm256_ceil_ps(_mm256_sqrt_ps(_mm256_div_ps(major, minor)));
+    count = _mm256_min_ps(_mm256_max_ps(count, one), _mm256_set1_ps(static_cast<float>(TEXTURE_MAX_ANISOTROPY)));
+    count = _mm256_blendv_ps(one, count, finite);
+
+    // with one sample it is texture_lod()
+    const __m256 part = _mm256_max_ps(_mm256_div_ps(major, _mm256_mul_ps(count, count)), minor);
+    const __m256 lod = _mm256_mul_ps(fast_log2(part), _mm256_set1_ps(0.5f));
+
+    const __m256 x_is_major = _mm256_cmp_ps(length_x, length_y, _CMP_GE_OQ);
+    return {count, lod, _mm256_and_ps(_mm256_blendv_ps(dudy, dudx, x_is_major), finite),
+            _mm256_and_ps(_mm256_blendv_ps(dvdy, dvdx, x_is_major), finite)};
+}
+
+/**
+ * @brief anisotropic filtering: trilinear blurs along the short axis of the footprint because it picks its level
+ *        for the long one. this takes the samples texture_anisotropy() says along the long axis instead, sample i of
+ *        N in the middle of the i-th of N equal parts, and averages them. where N is 1 it is the same as
+ *        texture_sample_trilinear() with texture_lod()
+ * @param u, v from texture_wrap()
+ * @param dudx etc how much u and v change from one pixel to the next
+ */
+__always_inline texel8_t texture_sample_anisotropic(const texture_t &t, const __m256 u, const __m256 v, const __m256 dudx, const __m256 dvdx,
+                                                    const __m256 dudy, const __m256 dvdy) {
+    const anisotropy8_t a = texture_anisotropy(t, dudx, dvdx, dudy, dvdy);
+    __m256 most = _mm256_max_ps(a.count, _mm256_permute2f128_ps(a.count, a.count, 1));
+    most = _mm256_max_ps(most, _mm256_shuffle_ps(most, most, _MM_SHUFFLE(1, 0, 3, 2)));
+    most = _mm256_max_ps(most, _mm256_shuffle_ps(most, most, _MM_SHUFFLE(2, 3, 0, 1)));
+    const int samples = static_cast<int>(_mm256_cvtss_f32(most));
+    if (samples <= 1) return texture_sample_trilinear(t, u, v, a.lod);
+
+    // lanes with fewer samples than the others give the extra ones no weight
+    const __m256 weight = _mm256_div_ps(_mm256_set1_ps(1.0f), a.count);
+    const __m256 half = _mm256_set1_ps(0.5f);
+    texel8_t sum = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps()};
+    for (int i = 0; i < samples; ++i) {
+        const __m256 index = _mm256_set1_ps(static_cast<float>(i));
+        const __m256 offset = _mm256_fmsub_ps(_mm256_add_ps(index, half), weight, half); // from -1/2 to 1/2
+        const __m256 lane_weight = _mm256_and_ps(weight, _mm256_cmp_ps(index, a.count, _CMP_LT_OQ));
+        const texel8_t s = texture_sample_trilinear(t, texture_wrap(_mm256_fmadd_ps(offset, a.axis_u, u)),
+                                                    texture_wrap(_mm256_fmadd_ps(offset, a.axis_v, v)), a.lod);
+        sum.r = _mm256_fmadd_ps(s.r, lane_weight, sum.r);
+        sum.g = _mm256_fmadd_ps(s.g, lane_weight, sum.g);
+        sum.b = _mm256_fmadd_ps(s.b, lane_weight, sum.b);
+    }
+    return sum;
 }
 
 } // namespace openrast

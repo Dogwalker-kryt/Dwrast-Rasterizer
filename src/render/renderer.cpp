@@ -33,6 +33,7 @@ const char *texture_filter_name(const texture_filter_t filter) {
         case FILTER_NEAREST: return "nearest";
         case FILTER_BILINEAR: return "bilinear";
         case FILTER_TRILINEAR: return "trilinear";
+        case FILTER_ANISOTROPIC: return "anisotropic";
         default: return "?";
     }
 }

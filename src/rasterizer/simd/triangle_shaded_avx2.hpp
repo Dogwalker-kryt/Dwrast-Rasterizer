@@ -510,7 +510,12 @@ inline void fill_triangle_core(const sample_target_t &target, const raster_trian
                 __m256i coverage[S];
                 if (S > 1 && all_inside) {
                     edge_values.center_row(y, center);
-                    for (int s = 0; s < S; ++s) coverage[s] = valid;
+                    for (int s = 0; s < S; ++s) {
+                        coverage[s] = valid;
+                        // never read when all samples are inside, set anyway so the compiler can see that ev is
+                        // always initialized (with big shaders inlined, gcc can't tell)
+                        for (int k = 0; k < 3; ++k) ev[s][k] = center[k];
+                    }
                 } else {
                     edge_values.row(y, ev, S > 1 ? center : nullptr);
                     __m256i any_coverage = _mm256_setzero_si256();

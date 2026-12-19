@@ -282,6 +282,13 @@ pixel loop without virtual calls.
   `texture_sample_trilinear()` takes the mip level from the derivatives: log2 of how many texels one pixel step covers,
   along the screen axis where that is more. It samples the two levels around it bilinearly and blends them. Nearest
   and bilinear filtering are there for comparison.
+- **Anisotropic filtering**: a pixel covers an ellipse of the texture, long and thin where the surface is seen at a
+  grazing angle. Trilinear picks its level for the long axis and so blurs along the short one too.
+  `texture_anisotropy()` measures both axes from the same derivatives and gives the long one N = long / short
+  samples, rounded up and at most 16, each from the level of one part of the axis but not smaller than the short
+  axis. `texture_sample_anisotropic()` takes N trilinear samples spread evenly along the long axis and averages them.
+  The 8 lanes loop as often as the lane with the most samples needs, the others give their extra samples no weight;
+  where every lane needs one sample it is the same as trilinear, bit for bit.
 - **Normal maps** (textured smooth with `NormalMap`): the normal map is sampled with the same filter as the texture,
   each channel read as `(value − 128) / 127`, so a flat texel (128, 128, 255) is exactly (0, 0, 1). The new normal is
   `x · tangent + y · bitangent + z · normal` with the interpolated vectors as they are, unnormalized, which is what
