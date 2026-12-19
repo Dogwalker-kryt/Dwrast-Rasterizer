@@ -38,7 +38,7 @@ done
 # the tests and a render with the program that goes into the zip
 "$BUILD/openrast_tests" >/dev/null
 "$BUILD/openrast" -obj "$STAGE/models/bumpy_torus.obj" -w 320 -h 240 -lights sun -shadows -floor \
-    -ppm "$BUILD/check.ppm" >/dev/null
+    -png "$BUILD/check.png" >/dev/null
 
 cp "$BUILD/openrast" "$STAGE/"
 strip "$STAGE/openrast"
@@ -61,7 +61,7 @@ Needs
 Try it
   ./openrast -gtk -obj models/knot_100k.obj
   ./openrast -gtk -obj models/bumpy_torus.obj -lights sun -shadows -floor
-  ./openrast -obj models/textured_torus.obj -w 1920 -h 1080 -msaa 4 -ppm torus.ppm    render into an image
+  ./openrast -obj models/textured_torus.obj -w 1920 -h 1080 -msaa 4 -png torus.png    render into an image
   ./openrast -obj models/knot_100k.obj -bench 200                                   benchmark
   ./openrast -help lists all options.
 
@@ -71,8 +71,8 @@ In the window
   scroll        zoom                        a        4x MSAA
   space         spin on or off              n        normal maps
   r             reset the camera            l        lights: camera, sun, studio
-  q, Esc        quit                        s        shadows
-                                            f        floor
+  p             save a screenshot (png)     s        shadows
+  q, Esc        quit                        f        floor
                                             c        back-face culling
 
 Your own .obj models work too, with their .mtl materials and PNG, JPEG, TGA or PNM textures, bump and normal maps.

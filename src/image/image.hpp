@@ -2,7 +2,7 @@
 
 /**
  * @file
- * @brief decoded images and the png, jpeg, tga and pnm decoders, all written from scratch
+ * @brief decoded images, the png, jpeg, tga and pnm decoders and a png encoder, all written from scratch
  */
 
 #include <cstddef>
@@ -58,5 +58,17 @@ bool image_decode(const uint8_t *data, size_t size, const char *name, image_t *o
  * @brief reads the whole file and decodes it
  */
 bool image_load(const char *path, image_t *out, std::string *error);
+
+/**
+ * @brief encodes ARGB pixels, rows from the top like the framebuffer and image_t, as an 8 bit RGB png; alpha is
+ *        left out. every row gets the png filter that suits it best, then the rows are deflate compressed
+ * @param width, height from 1 to IMAGE_MAX_SIDE
+ */
+bool png_encode(const uint32_t *pixels, uint32_t width, uint32_t height, std::vector<uint8_t> *out, std::string *error);
+
+/**
+ * @brief png_encode() into a file, for example png_write("frame.png", fb->buffer, fb->width, fb->height, &error)
+ */
+bool png_write(const char *path, const uint32_t *pixels, uint32_t width, uint32_t height, std::string *error);
 
 } // namespace openrast

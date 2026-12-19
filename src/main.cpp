@@ -9,7 +9,9 @@
 #include <string.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include "rasterizer/openrast_rasterizer.hpp"
+#include "image/image.hpp"
 #if OPENRAST_HAVE_GTK
 #include "gtkui/ui.hpp"
 #endif
@@ -32,6 +34,7 @@ void print_usage() {
         "\n"
         "  -obj <path>        render a wavefront .obj model instead of the demo triangles\n"
         "  -gtk               open the interactive window\n"
+        "  -png <path>        write the rendered frame as a png image\n"
         "  -ppm <path>        write the rendered frame as a binary ppm image\n"
         "  -w, -width <px>    framebuffer width (default %d)\n"
         "  -h, -height <px>   framebuffer height (default %d)\n"
@@ -59,6 +62,7 @@ void print_usage() {
         "  t          next texture filter              a   msaa (smooth edges) on / off\n"
         "  l          next lights                      s   shadows on / off\n"
         "  f          floor on / off                   n   normal maps on / off\n"
+        "  p          screenshot (openrast-<date>-<time>.png)\n"
         "  q, esc     quit\n"
         "\n",
         WIDTH, HEIGHT);
@@ -130,6 +134,10 @@ bool parse_args(const int argc, char **argv, application_t *state, bool *show_he
         } else if (is("-obj")) {
             if (!need_value("a file path")) return false;
             state->obj_file_path = value;
+            ++i;
+        } else if (is("-png")) {
+            if (!need_value("a file name")) return false;
+            state->png_file_path = value;
             ++i;
         } else if (is("-ppm")) {
             if (!need_value("a file name")) return false;
@@ -302,6 +310,17 @@ int run(application_t *state, const int argc, char **argv) {
 #else
     rasterize_frame(state);
 #endif
+
+    if (state->png_file_path != nullptr) {
+        std::string error;
+        if (!openrast::png_write(state->png_file_path, state->frame_buffer_->buffer, state->frame_buffer_->width,
+                                 state->frame_buffer_->height, &error)) {
+            log_error("%s", error.c_str());
+            return -1;
+        }
+        log_ok("wrote png " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (%u × %u)" ANSI_RESET,
+               state->png_file_path, state->frame_buffer_->width, state->frame_buffer_->height);
+    }
 
     if (state->write_ppm) {
         if (!openrast::write_ppm_FB2(state->frame_buffer_, state->ppm_file_name)) {

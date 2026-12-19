@@ -24,17 +24,18 @@ The C++ names are in namespace `openrast`, which the tables and the text here le
 | Shading | The shaders in `render/shading.hpp` |
 | Textures | `texture_t`, `texture_build()` in `render/texture.hpp`, the samplers in `render/texture_sample.hpp` |
 | Decode images | `image_load()`, `image_decode()` and `image_t` in `image/image.hpp` |
+| Write images | `png_write()`, `png_encode()` in `image/image.hpp`; `write_ppm_FB2()` |
 | Threads | `thread_pool_t` in `render/thread_pool.hpp` |
 
-## Rendering a model to a PPM file
+## Rendering a model to a PNG file
 
-This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -ppm model.ppm`, without the logging.
+This is what the program does for `openrast -obj model.obj -w 1920 -h 1080 -png model.png`, without the logging.
 `openrast.hpp` includes every header of the library:
 
 ```cpp
 #include <openrast.hpp>
 
-bool render_to_ppm(const char *obj_path, const char *ppm_path, std::string *error) {
+bool render_to_png(const char *obj_path, const char *png_path, std::string *error) {
     // obj_load(), materials_load() and mesh_build() in one call
     openrast::mesh_t mesh;
     std::vector<std::string> warnings; // textures that could not be loaded, unknown materials, ...
@@ -53,7 +54,7 @@ bool render_to_ppm(const char *obj_path, const char *ppm_path, std::string *erro
     const color_t background = openrast::BLACK;
     renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
 
-    const bool written = openrast::write_ppm_FB2(fb, ppm_path);
+    const bool written = openrast::png_write(png_path, fb->buffer, fb->width, fb->height, error);
     openrast::destroy_DB(db);
     openrast::destroy_FB2(fb);
     return written;

@@ -76,6 +76,7 @@ set(OPENRAST_CORE_SOURCES
     src/render/material.cpp
     src/render/texture.cpp
     src/image/inflate.cpp
+    src/image/deflate.cpp
     src/image/png.cpp
     src/image/jpeg.cpp
     src/image/image.cpp

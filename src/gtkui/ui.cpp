@@ -4,11 +4,14 @@
  */
 
 #include "ui.hpp"
+#include "../image/image.hpp"
 #include "../log.h"
 #include <locale.h>
 #include <glib-unix.h>
 #include <signal.h>
 #include <cmath>
+#include <ctime>
+#include <string>
 
 namespace {
 
@@ -131,6 +134,30 @@ void select_shading(application_t *state, const shade_mode_t mode) {
     log_gtk("shading " ANSI_BOLD "%s" ANSI_RESET, shade_mode_name(mode));
 }
 
+/**
+ * @brief p: the frame as the window shows it, into openrast-<date>-<time>.png in the working directory
+ */
+void save_screenshot(const application_t *state) {
+    char stamp[32];
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&now, &local);
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+    // another one in the same second gets a number
+    std::string path = std::string("openrast-") + stamp + ".png";
+    for (int n = 2; n < 100 && g_file_test(path.c_str(), G_FILE_TEST_EXISTS); ++n) {
+        path = std::string("openrast-") + stamp + "-" + std::to_string(n) + ".png";
+    }
+
+    const openrast::FB2 *fb = state->frame_buffer_;
+    std::string error;
+    if (openrast::png_write(path.c_str(), fb->buffer, fb->width, fb->height, &error)) {
+        log_gtk("screenshot " ANSI_BOLD "%s" ANSI_RESET ANSI_GRAY " (%u × %u)" ANSI_RESET, path.c_str(), fb->width, fb->height);
+    } else {
+        log_error("screenshot failed: %s", error.c_str());
+    }
+}
+
 gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierType, gpointer data) {
     application_t *state = app_state(data);
 
@@ -143,6 +170,10 @@ gboolean on_key(GtkEventControllerKey *, const guint keyval, guint, GdkModifierT
         case GDK_KEY_space:
             state->spinning = !state->spinning;
             break;
+
+        case GDK_KEY_p:
+            save_screenshot(state);
+            return TRUE; // nothing changed, no new frame needed
 
         case GDK_KEY_1:
         case GDK_KEY_KP_1:

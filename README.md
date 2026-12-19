@@ -8,7 +8,7 @@
   <sub>A textured torus (4,096 triangles) and a knot (409,600 triangles), rendered by OpenRast at twice the size and scaled down.</sub>
 </p>
 
-OpenRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and binary PPM image output.
+OpenRast is an in-progress graphics project for experimenting with the fundamentals of rasterization: turning triangle geometry into pixels, storing those pixels in a framebuffer, and viewing or exporting the result. It renders Wavefront OBJ models with their MTL materials and textures, a perspective camera, clipping, a depth buffer and flat, smooth (per-pixel Blinn-Phong) or normal-visualizing shading on all CPU cores, with an interactive GTK4 viewer and PNG or PPM image output.
 
 > **Status: work in progress.** This is an experimental learning project, not a complete 3D renderer or a stable graphics library. Interfaces and features may change.
 
@@ -30,7 +30,7 @@ OpenRast is an in-progress graphics project for experimenting with the fundament
 - Mesh preparation: fan triangulation of polygons, smooth normals with a 60° crease angle when the file has none, consistent winding (inconsistently wound faces get flipped to match their neighbours), vertex deduplication
 - Wavefront OBJ loading (`v`, `vt`, `vn`, `f` with `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, `mtllib`, `usemtl`), including OBJ vertex colors (`v x y z r g b`). Material and texture paths written on Windows (backslashes, different upper/lower case) are still found.
 - Interactive GTK4 viewer: orbit, pan, zoom, switch shading, culling, texture filtering and MSAA live
-- Headless benchmark mode and PPM (P6) output
+- Headless benchmark mode, and PNG or PPM (P6) output: the PNG encoder is written from scratch too, with its own deflate, and its files are about as small as zlib's default level makes them
 - **Usable as a library** (`openrast::core`): one header, `add_subdirectory()`/`FetchContent`, `find_package(openrast)` or pkg-config; see [Use as a library](#use-as-a-library)
 - Unit tests for watertightness (per pixel and per MSAA sample), interpolation, mesh building, clipping, multithreaded determinism, MSAA, lights, shadows, normal maps, image decoding, texture sampling and materials
 
@@ -70,7 +70,7 @@ JPEG textures with arithmetic coding, 12-bit samples or the lossless mode are no
 - A C++17-capable compiler: GCC or Clang
 - A CPU with AVX2 and FMA3 support
 - Optional, for the interactive window: GTK4 development headers and `pkg-config`. Without them the build
-  leaves out `-gtk` and says so; rendering to PPM, the benchmark and the tests work the same.
+  leaves out `-gtk` and says so; rendering to an image, the benchmark and the tests work the same.
 - Optional, for `make compare`: the EGL and OpenGL headers and Mesa (`libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri`).
 - Optional, for `make docs`: Doxygen and Graphviz (`doxygen graphviz`).
 
@@ -150,7 +150,7 @@ openrast::render_settings_t settings;
 settings.msaa = 4;
 const color_t background = 0xFF202830;
 renderer.render_mesh(fb, db, &mesh, &model_matrix, &camera, &settings, &background);
-openrast::write_ppm_FB2(fb, "model.ppm");
+openrast::png_write("model.png", fb->buffer, fb->width, fb->height, &error);
 ```
 
 Everything is in namespace `openrast`, except the parts written in C (vectors, matrices, the OBJ parser), whose names have prefixes. [examples/render_obj.cpp](examples/render_obj.cpp) is this as a complete program, [docs/api.md](docs/api.md) has more. There are three ways to get the library into your project:
@@ -214,12 +214,13 @@ The model spins until you drag it. The window title shows the shading mode, the 
 | `s` | Toggle shadows |
 | `f` | Toggle the floor |
 | `r` | Reset the camera |
+| `p` | Save a screenshot, `openrast-<date>-<time>.png` in the working directory |
 | `q`, `Esc` | Quit |
 
-Render a single frame to a PPM file without a window:
+Render a single frame to a PNG file without a window:
 
 ```sh
-./build/openrast -obj model.obj -w 1920 -h 1080 -shade flat -ppm model.ppm
+./build/openrast -obj model.obj -w 1920 -h 1080 -shade flat -png model.png
 ```
 
 Benchmark without a window. This renders N frames during one full camera turn and prints average, median, min, max and p99 frame times plus triangles per second:
@@ -237,7 +238,8 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | --- | --- | --- |
 | `-obj <path>` | — | Load and render a Wavefront .obj model instead of the demo. |
 | `-gtk` | — | Open the interactive window. |
-| `-ppm <path>` | — | Write the rendered framebuffer to a PPM file (after the window closes, with `-gtk`). |
+| `-png <path>` | — | Write the rendered framebuffer to a PNG file (after the window closes, with `-gtk`). |
+| `-ppm <path>` | — | The same as a binary PPM (P6) file. |
 | `-width <pixels>` | `-w <pixels>` | Framebuffer width (default 1000). |
 | `-height <pixels>` | `-h <pixels>` | Framebuffer height (default 500). |
 | `-shade <mode>` | — | `flat`, `smooth` or `normals` (default `smooth`). |
@@ -256,7 +258,7 @@ Without `-obj` the built-in triangle demo is drawn instead.
 | `-depth` | `-z` | Depth buffer for the demo triangles; models always use one. |
 | `-help` | — | Print the options and window controls. |
 
-The GTK window requires a graphical session. PPM output can be generated without opening a window. The output is a binary P6 pixmap and can be opened or converted with standard image utilities.
+The GTK window requires a graphical session; images can be written without opening one. A 1080p frame takes about 100 ms to encode as PNG, which is about as long as libpng with zlib's default level takes and gives files of about the same size.
 
 ### Performance
 
@@ -318,11 +320,11 @@ GitHub Actions (`.github/workflows/ci.yml`) builds with GCC and Clang and runs t
 
 The tests check, among other things, that randomly jittered triangle grids and fans around a shared vertex cover every pixel exactly once (on both the float and the double path), and every MSAA sample too, that interpolation is perspective-correct, that mesh building fixes mixed winding and keeps inside-out meshes inside out, that a floor reaching behind the camera is clipped correctly, and that every thread count renders bit-for-bit the same color and depth as one thread, with and without MSAA. For MSAA they also check that a pixel whose center is covered gets exactly the color it gets without MSAA, that a pixel with only its outer samples covered never takes its color from outside the triangle, that the resolve mixes exactly k / 4 of a color, and that a mesh drawn in two calls gives the same image as drawn in one.
 
-For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`).
+For textures they check the per-pixel derivatives against finite differences, mip levels against an exact area average, every sampler against a reference implementation, that clipped triangles carry their texture coordinates like unclipped ones and that a texture shows up the right way round. The image decoders are tested on 97 generated files covering every PNG color type, bit depth, filter and compression mode, TGA and PNM variants, and 29 JPEGs (eight chroma subsamplings, progressive and custom scan scripts, restart intervals, 16 bit quantization tables, gray, RGB, CMYK and YCCK) that have to decode to exactly the pixels of libjpeg-turbo. Truncated and randomly corrupted files have to fail cleanly, and JPEGs patched to use unsupported or invalid features (arithmetic coding, lossless, 12 bit, fractional subsampling, an over-subscribed Huffman table, ...) have to fail with the right reason. `scripts/gen_image_fixtures.py` regenerates them; the JPEG part compiles `scripts/jpeg_fixture_tool.c` and needs the libjpeg-turbo headers (`libjpeg-turbo8-dev`). Deflate has to give back data that takes every path of the compressor (long runs, matches at the far end of the window, stored block limits, blocks of different kinds after each other) and has to compress it to about what zlib does, and encoded PNGs have to have well-formed chunks, decode to the same pixels and between them use all five row filters.
 
 ### Fuzzing
 
-Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders and builds mipmaps of what they decode, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling and MSAA, from near and far, with every lighting preset, with shadow maps of odd sizes and with bump maps read as heights and as normals. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
+Two [libFuzzer](https://llvm.org/docs/LibFuzzer.html) targets in `tests/fuzz/` feed random input to everything that reads files, with AddressSanitizer and UBSan: `image` runs the PNG, JPEG, TGA and PNM decoders, builds mipmaps of what they decode and sends it through the PNG encoder and back, and checks that deflate gives back the input whatever it is, `model` parses an OBJ and an MTL file, builds the mesh and renders it with every shading mode, with and without culling and MSAA, from near and far, with every lighting preset, with shadow maps of odd sizes and with bump maps read as heights and as normals. They need Clang and its runtime libraries (`clang` and `libclang-rt-18-dev` on Ubuntu 24.04):
 
 ```sh
 make fuzz FUZZER=model FUZZ_TIME=600
@@ -339,7 +341,7 @@ docs/
 ├── Doxyfile                        # Doxygen settings (make docs)
 └── media/                          # The README's animations and pictures (make media)
 examples/
-├── render_obj.cpp                  # OpenRast as a library: an OBJ model into a PPM image
+├── render_obj.cpp                  # OpenRast as a library: an OBJ model into a PNG image
 └── consumer/                       # A separate CMake project that uses the installed library
 cmake/                              # Templates for the CMake package, pkg-config file and version header
 bench/
@@ -370,7 +372,7 @@ src/
 ├── cpu_check.cpp                   # Stops the program with a message on CPUs without AVX2 or FMA
 ├── gtkui/                          # GTK4 window, input handling and real-time loop
 ├── obj_parser/                     # Wavefront OBJ loader
-├── image/                          # PNG, JPEG, TGA and PNM decoders, inflate
+├── image/                          # PNG, JPEG, TGA and PNM decoders, inflate; PNG encoder, deflate
 ├── render/
 │   ├── mesh.*                      # OBJ -> render mesh: triangulation, normals, winding, materials, dedupe
 │   ├── material.*                  # MTL parsing, finding and loading the textures

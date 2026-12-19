@@ -44,6 +44,7 @@ struct application_t {
     bool use_gtk_ = false;
     bool write_ppm = false;
     char ppm_file_name[256];
+    const char *png_file_path = nullptr; // -png, points into argv
     bool use_depth_buffer = false;
     uint64_t width = WIDTH;
     uint64_t height = HEIGHT;

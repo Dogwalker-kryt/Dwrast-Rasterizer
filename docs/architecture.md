@@ -36,6 +36,7 @@ flowchart TD
     fit --> setup
     shade --> fb[("FB2 framebuffer + DB depth buffer<br/>rasterizer/Framebuffer/Framebuffer.hpp")]
     resolve -.-> fb
+    fb --> png["-png: png_write()<br/>image/png.cpp, deflate.cpp"]
     fb --> ppm["-ppm: write_ppm_FB2()"]
     fb --> gtk["-gtk: cairo draws the buffer<br/>gtkui/ui.cpp"]
     fb --> bench["-bench: run_benchmark()<br/>application.hpp"]
@@ -51,7 +52,7 @@ flowchart TD
 | `src/application.hpp` | Application state, `load_model()`, `rasterize_frame()`, `run_benchmark()` |
 | `src/obj_parser/` | Wavefront OBJ parser, written in C |
 | `src/render/material.*` | MTL parsing, finding texture files on disk, loading them |
-| `src/image/` | Image decoders written from scratch: PNG with its own inflate, JPEG, TGA, PNM |
+| `src/image/` | Image decoders written from scratch: PNG with its own inflate, JPEG, TGA, PNM; and the PNG encoder with its own deflate |
 | `src/render/texture.*`, `texture_sample.hpp` | Mipmapped textures and the AVX2 samplers |
 | `src/render/mesh.*` | Turns the parsed OBJ into a render mesh |
 | `src/render/camera.hpp` | Orbit camera, view and projection matrices, fitting the model into view |
@@ -355,10 +356,12 @@ bounds, so the image is bit-for-bit the same with any number of threads. The tes
 
 ## Showing the result
 
+- **`-png`**: `png_write()` encodes the framebuffer as an 8 bit RGB PNG, see [Image encoder](#image-encoder) below.
 - **`-ppm`**: `write_ppm_FB2()` writes a binary P6 file.
 - **`-gtk`**: `realtime_tick()` runs once per monitor refresh. It turns the camera while the model spins, renders
   when something changed and updates the statistics in the title twice a second. `draw()` wraps the framebuffer in a
-  Cairo image surface without copying it, since both use ARGB32.
+  Cairo image surface without copying it, since both use ARGB32. The key `p` writes the frame the window shows with
+  `png_write()`.
 - **`-bench`**: `run_benchmark()` renders 5 warmup frames and then N frames during one full camera turn and prints
   the frame times. `bench/compare_llvmpipe.cpp` uses the same loop to compare OpenRast with Mesa's llvmpipe, see
   [bench/RESULTS.md](../bench/RESULTS.md).
@@ -380,6 +383,27 @@ and running out of memory is caught and reported instead of crashing.
 
 The tests feed them truncated and corrupted files, and two libFuzzer targets (`tests/fuzz/`) feed them random input
 under AddressSanitizer and UBSan.
+
+## Image encoder
+
+`png_encode()` (`png.cpp`) writes 8 bit RGB, the alpha of the framebuffer is left out. Every row gets the filter
+(none, sub, up, average or paeth) whose bytes, read as signed numbers, add up to the least, the heuristic libpng uses:
+small numbers compress best. The filter loop has no branches, so the compiler vectorizes it.
+
+`zlib_compress()` (`deflate.cpp`) is a deflate compressor written for it:
+
+- **Matches**: hash chains over 3 bytes, at most 128 candidates per position, 8 bytes compared at a time. One step
+  of lazy matching: a match shorter than 32 bytes waits to see whether the next byte starts a longer one. A 3 byte
+  match from more than 4096 bytes back is dropped, as zlib does: it costs about as much as three literals.
+- **Blocks**: the symbols of up to 64 KiB are cut into blocks where that makes the output smaller. A part is
+  either one block or its two halves, each cut the same way, down to 2048 symbols; the cost of a block comes exactly
+  from its symbol counts. Image data changes from part to part, and a block's codes can follow it.
+- **Codes**: each block gets whichever is smallest of its own Huffman code (lengths limited to 15 bits the way
+  miniz does it), the fixed code and storing the bytes.
+
+On rendered frames the files come out about the same size as with libpng and zlib's default level, and
+encoding takes about as long. The tests check the output with the decoder of this project, and when it was written it
+was checked with Python's zlib and Pillow too.
 
 ## The older flat-color path
 

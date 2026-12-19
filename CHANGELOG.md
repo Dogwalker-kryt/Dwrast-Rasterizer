@@ -2,6 +2,16 @@
 
 Each version's section is also the text of its GitHub release.
 
+## Unreleased
+
+### Added
+
+- PNG output: `-png <path>` writes the frame as a PNG, `png_write()` and `png_encode()` do it in the library. The
+  encoder and its deflate are written from scratch; on rendered frames the files are about as small as with libpng and
+  zlib's default level, and a 1080p frame takes about 100 ms
+- `p` in the viewer saves a screenshot, `openrast-<date>-<time>.png` in the working directory
+- `examples/render_obj` writes a PNG, or a PPM when the file name ends in `.ppm`
+
 ## 0.1.0 - 2026-12-18
 
 The first release.
