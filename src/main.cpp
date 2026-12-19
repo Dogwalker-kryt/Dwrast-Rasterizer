@@ -9,6 +9,8 @@
 #include <string.h>
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <new>
 #include <string>
 #include "rasterizer/openrast_rasterizer.hpp"
 #include "image/image.hpp"
@@ -340,7 +342,16 @@ int main(int argc, char **argv) {
     log_header(OPENRAST_VERSION);
 
     application_t state{};
-    state.exit_code = static_cast<int8_t>(run(&state, argc, argv));
+    // the buffers of a big frame, a big model or its textures can be more than there is memory for
+    try {
+        state.exit_code = static_cast<int8_t>(run(&state, argc, argv));
+    } catch (const std::bad_alloc &) {
+        log_error("out of memory " ANSI_GRAY "(a smaller -w and -h or a smaller model need less)" ANSI_RESET);
+        state.exit_code = -1;
+    } catch (const std::exception &e) {
+        log_error("%s", e.what());
+        state.exit_code = -1;
+    }
 
     free_state(&state);
     log_exit("exited with code " ANSI_RESET ANSI_BOLD "%s%d" ANSI_RESET, state.exit_code == 0 ? ANSI_GREEN : ANSI_RED, state.exit_code);

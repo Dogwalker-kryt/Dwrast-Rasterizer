@@ -14,6 +14,12 @@ Each version's section is also the text of its GitHub release.
 - Anisotropic texture filtering, `-filter anisotropic` or `t` in the viewer: up to 16 trilinear samples along the
   long axis of a pixel's footprint, so textures seen at a grazing angle stay sharp where trilinear blurs them
 
+### Fixed
+
+- `-ppm` said it wrote the file when it couldn't (a full disk, for example); it now reports the error, and writes a
+  row at a time instead of a byte at a time
+- Running out of memory (a huge `-w` and `-h`, a huge model) ends with a message instead of a crash
+
 ## 0.1.0 - 2026-12-18
 
 The first release.

@@ -57,7 +57,7 @@ texture_statement_t parse_texture_statement(const std::vector<std::string> &toke
     texture_statement_t statement;
     size_t i = 1;
     while (i < tokens.size() && tokens[i].size() > 1 && tokens[i][0] == '-' && !std::isdigit(static_cast<unsigned char>(tokens[i][1])) && tokens[i][1] != '.') {
-        const std::string option = tokens[i++];
+        const std::string &option = tokens[i++];
 
         // up to 3 numbers follow the option (-o u v w, -s u v w, -mm base gain, -bm mult, ...)
         float numbers[3] = {0.0f, 0.0f, 0.0f};
