@@ -1087,6 +1087,7 @@ int main() {
     run_texture_tests();
     run_lighting_tests();
     run_normal_map_tests();
+    run_obj_tests();
 
     printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

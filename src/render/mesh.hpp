@@ -82,7 +82,7 @@ constexpr float MESH_DEFAULT_CREASE_ANGLE = 1.0471976f;
  *        aren't defined, ... (those parts get white)
  * @param error when not null, gets why it failed
  * @return false when the file can't be read, isn't a valid obj, or memory runs out
- * @warning numbers are parsed with strtof, so the LC_NUMERIC locale must be "C", see obj_parse_file()
+ * @note numbers are read with a '.' as the decimal point whatever the locale, see obj_parse_file()
  */
 bool mesh_load_obj(const char *path, mesh_t *mesh, std::vector<std::string> *warnings = nullptr, std::string *error = nullptr);
 

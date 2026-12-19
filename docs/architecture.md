@@ -91,11 +91,16 @@ flowchart TD
 
 ## Loading a model
 
-This happens once, in `load_model()`, before GTK starts: GTK switches the process to the system locale, after which
-`strtof` would read `1.5` wrong with a German locale.
+This happens once, in `load_model()`, before GTK starts. Numbers are always read with a `.` as the decimal point: GTK
+switches the process to the system locale, where `strtof` would read `1.5` as 1 with a German one, so the parsers switch
+their own thread to the C locale while they run (`uselocale()`).
 
 1. **`obj_load()`** reads positions, texture coordinates, normals, vertex colors (`v x y z r g b`), faces with any
-   number of corners and negative indices, `mtllib` and `usemtl`. Invalid or non-finite numbers are rejected.
+   number of corners and negative indices, `mtllib` and `usemtl`. Invalid or non-finite numbers are rejected. It reads
+   the file in blocks of 64 KiB, and numbers like `-12.375` or `1.5e-05` without `strtof()`: up to 2^53 as digits and
+   a power of ten up to 10^22 are exact doubles, so one division rounds correctly, and only a double that lands exactly
+   halfway between two floats goes to `strtof()`, which also gets everything longer. The corners of all faces end up
+   in one array, `obj_model.corners`.
 2. **`materials_load()`** parses the MTL files the OBJ names. Only the diffuse color `Kd`, the texture `map_Kd` (with its
    `-s` and `-o` options) and the bump or normal map (`norm`, `map_Bump`, `bump`, with `-bm`) are used. A bump map
    becomes a normal map right away: a gray one holds heights, and `normal_map_from_heights()` takes the slopes between
@@ -108,9 +113,13 @@ This happens once, in `load_model()`, before GTK starts: GTK switches the proces
 3. **`mesh_build()`** turns the OBJ into what the renderer draws:
    - Polygons are fan-triangulated.
    - Triangles whose winding disagrees with their neighbours get flipped (`orient_consistently()`): it walks connected pieces
-     through shared edges, and every piece keeps the side that most of its area already had.
+     through shared edges, and every piece keeps the side that most of its area already had. The neighbour across each
+     edge is found once for all triangles (`find_neighbours()`): at the smaller end of every edge, the edges there are
+     sorted by their other end, and two triangles with the same edge are neighbours; an edge of three or more triangles
+     connects none of them.
    - Every corner gets a normal: the one from the file, or the area-weighted average of the faces around it that are
-     within the crease angle (60°) of its own face. A cube keeps hard edges, a sphere gets smooth.
+     within the crease angle (60°) of its own face. A cube keeps hard edges, a sphere gets smooth. Where every face
+     around a position is within the crease angle of every other one, all corners there share one sum, computed once.
    - Every triangle is then wound so its geometric normal points the same way as its vertex normals. That makes
      back-face culling and two-sided lighting agree with the shading.
    - Corners with the same position, normal, texture coordinate and material are merged into one render vertex.

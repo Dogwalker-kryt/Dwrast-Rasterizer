@@ -258,7 +258,6 @@ int run(application_t *state, const int argc, char **argv) {
         return 0;
     }
 
-    // must happen before gtk starts, see load_model()
     if (state->obj_file_path && !load_model(state)) return -1;
 
     // -yaw and -pitch are already in the camera, the distance only exists now that the model is fitted

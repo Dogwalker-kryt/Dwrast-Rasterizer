@@ -135,7 +135,6 @@ inline mesh_t make_floor(const float y, const float half, const vec3f_t color) {
 
 /**
  * @brief parses state->obj_file_path, builds the render mesh and points the camera at it
- * @note must happen before gtk starts, gtk sets the locale and strtof would break on "1.5" with e.g. de_DE
  */
 inline bool load_model(application_t *state) {
     const auto start = std::chrono::steady_clock::now();

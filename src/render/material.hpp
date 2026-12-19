@@ -33,6 +33,7 @@ struct mtl_material_t {
 
 /**
  * @brief parses the text of an mtl file, unknown statements are skipped
+ * @note numbers are read with a '.' as the decimal point whatever the locale, like obj_parse_file() does
  */
 std::vector<mtl_material_t> mtl_parse(const std::string &text);
 

@@ -133,6 +133,7 @@ if(OPENRAST_BUILD_TESTS)
         tests/test_texture.cpp
         tests/test_lighting.cpp
         tests/test_normal_map.cpp
+        tests/test_obj.cpp
     )
     target_compile_options(openrast_tests PRIVATE ${OPENRAST_COMPILE_OPTIONS})
     target_link_libraries(openrast_tests PRIVATE openrast::core)

@@ -14,11 +14,23 @@ Each version's section is also the text of its GitHub release.
 - Anisotropic texture filtering, `-filter anisotropic` or `t` in the viewer: up to 16 trilinear samples along the
   long axis of a pixel's footprint, so textures seen at a grazing angle stay sharp where trilinear blurs them
 
+### Changed
+
+- Models load about twice as fast with less than half the memory: the 400k triangle knot in 150 instead of 280 ms,
+  and the program peaks at 100 instead of 230 MB. The OBJ parser is 4 to 5 times as fast: it reads the file in blocks,
+  numbers such as `-12.375` or `1.5e-05` without `strtof()` (to exactly the float it gives), and puts the corners of
+  all faces into one block, `obj_model.corners`, instead of one allocation each. `mesh_build()` finds the neighbours
+  of all triangles once instead of searching for them twice per edge, and adds up a smooth normal once per position
+  instead of once per corner; the meshes it builds are the same to the bit
+
 ### Fixed
 
 - `-ppm` said it wrote the file when it couldn't (a full disk, for example); it now reports the error, and writes a
   row at a time instead of a byte at a time
 - Running out of memory (a huge `-w` and `-h`, a huge model) ends with a message instead of a crash
+- OBJ and MTL numbers are read with a `.` as the decimal point in any locale. A program that loaded a model after GTK
+  or Qt switched to a German locale, for example, got "malformed obj line" for any model with decimals in it and lost
+  its material colors; the parsers now switch their own thread to the C locale while they run
 
 ## 0.1.0 - 2026-12-18
 

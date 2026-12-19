@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <locale.h>
 #include <new>
 #include <sstream>
 #include <strings.h>
@@ -28,6 +29,28 @@ std::vector<std::string> split_blank(const std::string &line) {
     while (stream >> token) tokens.push_back(token);
     return tokens;
 }
+
+/**
+ * @brief this thread reads numbers with the "C" locale while it exists, the rest of the program keeps its own:
+ *        strtof() reads "1.5" as 1 where the decimal point is a comma, e.g. once a gtk or qt app switched to a
+ *        german locale
+ */
+class c_numbers_t {
+public:
+    c_numbers_t() : c_(newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(0))), previous_(c_ ? uselocale(c_) : static_cast<locale_t>(0)) {}
+    ~c_numbers_t() {
+        if (c_) {
+            uselocale(previous_);
+            freelocale(c_);
+        }
+    }
+    c_numbers_t(const c_numbers_t &) = delete;
+    c_numbers_t &operator=(const c_numbers_t &) = delete;
+
+private:
+    locale_t c_;
+    locale_t previous_;
+};
 
 bool parse_float(const std::string &token, float *out) {
     if (token.empty()) return false;
@@ -129,6 +152,7 @@ std::string locate(const std::string &base_directory, const std::string &name) {
 } // namespace
 
 std::vector<mtl_material_t> mtl_parse(const std::string &text) {
+    const c_numbers_t c_numbers;
     std::vector<mtl_material_t> materials;
     std::istringstream stream(text);
     std::string line;
